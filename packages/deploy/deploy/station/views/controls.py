@@ -3,10 +3,11 @@ import json
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QGridLayout, QHeaderView, QLabel, QLayout, QMessageBox,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QGridLayout, QHeaderView, QLabel, QLayout, QMessageBox,
                                QSizePolicy, QSpinBox, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from deploy import config as cfg
 from deploy.station import theme
 from deploy.station.views.base import StationCard
 
@@ -195,15 +196,28 @@ class ControlDock(StationCard):
         self._tune_seen, self._tune_is_dirty, self._tune_loading = None, False, False
         self._tune_dirty(False)
 
-        # objects (tracker)
+        # objects (tracker); station.profiles: which item into which tray (policy + tracker reload that config)
         lay.addWidget(theme.card_title("Objects"))
         row = QGridLayout()
         row.setHorizontalSpacing(12)
+        self.profiles = cfg.profiles(ctx.conf)               # label -> config path
+        self.prof, self.prof_warn = None, theme.hint("")
+        if self.profiles:
+            self.prof = QComboBox()
+            self.prof.addItems(list(self.profiles))
+            self.prof.setToolTip("Which item goes into which tray: the policy and the tracker load that config "
+                                 "(idle only), then Track objects")
+            self.prof.activated.connect(self._profile_chosen)
+            row.addWidget(muted("Task"), 0, 0)
+            row.addWidget(self.prof, 0, 1)
         self.t_status, self.t_msg = QLabel(), theme.hint("")
-        row.addWidget(muted("Tracker"), 0, 0)
-        row.addWidget(self.t_status, 0, 1)
+        r0 = 1 if self.prof is not None else 0
+        row.addWidget(muted("Tracker"), r0, 0)
+        row.addWidget(self.t_status, r0, 1)
         row.setColumnStretch(1, 1)
         lay.addLayout(row)
+        lay.addWidget(self.prof_warn)
+        self.prof_warn.hide()
         lay.addWidget(self.t_msg)
         self.t_msg.hide()
         tb = []
@@ -232,6 +246,30 @@ class ControlDock(StationCard):
             if QMessageBox.question(self, cmd.capitalize(), text) != QMessageBox.Yes:
                 return
         self.ctx.run_command("policy", cmd)
+
+    def _profile_chosen(self, i):
+        path = self.profiles[self.prof.itemText(i)]
+        if path != (self.ctx.bridge.policy_state or {}).get("config"):
+            self.ctx.run_command("profile", path)
+
+    def _profile_refresh(self, idle):
+        if self.prof is None:
+            return
+        p_cfg = (self.ctx.bridge.policy_state or {}).get("config")
+        t_cfg = (self.ctx.bridge.tracker_state or {}).get("config")
+        label = next((k for k, v in self.profiles.items() if v == p_cfg), None)
+        if label is not None and self.prof.currentText() != label and not self.prof.view().isVisible():
+            self.prof.blockSignals(True)
+            self.prof.setCurrentText(label)
+            self.prof.blockSignals(False)
+        self.prof.setEnabled(idle)
+        warn = ""
+        if p_cfg and t_cfg and p_cfg != t_cfg:
+            warn = f"The policy uses {p_cfg}, the tracker {t_cfg}: choose the task again."
+        elif p_cfg and label is None:
+            warn = f"Started with {p_cfg}, which is not in station.profiles."
+        self.prof_warn.setText(warn)
+        self.prof_warn.setVisible(bool(warn))
 
     def _tune_dirty(self, dirty):
         if self._tune_loading:
@@ -296,6 +334,7 @@ class ControlDock(StationCard):
         enable = {"preview": idle, "start": idle, "home": idle, "stop": active, "reset": status is not None}
         for cmd, b in self.p_buttons.items():
             b.setEnabled(enable[cmd])
+        self._profile_refresh(idle)
 
         t = self.ctx.bridge.tracker_state or {}
         self.t_status.setText(status_text(t.get("status"), None if t else "no tracker_node"))

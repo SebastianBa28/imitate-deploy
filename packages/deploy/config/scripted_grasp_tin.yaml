@@ -1,0 +1,16 @@
+# The hand for the tin can (config/station_scripted_tin.yaml).
+# `grasp`: shaped by hand around the tin (torque off, thumb opposite the fingers) and read with
+# tools/record_hand_posture.py, 2026-12-12: a wrap (fingers flexed at the PIP, less at the MCP) instead of the cube's
+# pinch, which pushed the tin away or held it too loosely (captures 2026-12-12).
+# object_in_palm_m: the tin's axis fitted to the thumb, index, middle and ring tips of that posture (1-6 mm off its
+# 32.5 mm radius), at their mean height. Not tested on the robot.
+object_in_palm_m: [-0.0019, 0.0625, 0.1276]     # cube: [0.0, 0.083, 0.104]
+open:                           # fingers straight (the wrap needs room), thumb half closed: in the hand model the
+                                # thumb and middle meet the tin together (49 / 46 % of the close), ring and index
+                                # after (59 / 62 %); the open hand clears the tin by 23 mm on the way down
+  joints_deg: {thumb_cmc: 0.0, thumb_abd: -1.0, thumb_mcp: 27.0, thumb_dip: 3.92, index_abd: 17.95, index_mcp: 0.0, index_pip: 0.0, middle_abd: 2.75, middle_mcp: 0.0, middle_pip: 0.0, ring_abd: -6.96, ring_mcp: 0.0, ring_pip: 0.0, pinky_abd: -4.12, pinky_mcp: 0.0, pinky_pip: 0.0}
+grasp:
+  joints_deg: {thumb_cmc: 16.58, thumb_abd: -0.96, thumb_mcp: 27.1, thumb_dip: 0.7,
+               index_abd: 3.05, index_mcp: 39.55, index_pip: 20.61, middle_abd: -0.2, middle_mcp: 24.88,
+               middle_pip: 32.16, ring_abd: -2.43, ring_mcp: 23.65, ring_pip: 30.94, pinky_abd: 4.43,
+               pinky_mcp: 51.47, pinky_pip: -0.25}

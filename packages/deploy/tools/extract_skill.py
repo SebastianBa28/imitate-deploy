@@ -54,19 +54,29 @@ def load(folder):
 class Demo:
     """One episode: hand keypoints, palm poses and cube/tray poses per frame (NaN = not tracked)."""
 
-    def __init__(self, d, e, mesh):
+    def __init__(self, d, e, mesh, slots, static_tray=False, round_item=False):
         m = d["ep"] == e
         self.hand, self.ok, self.closed = d["hand"][m], d["hand_ok"][m], d["grasp"][m]
-        n, k = len(self.hand), len(mesh[0])
+        n = len(self.hand)
         self.T = {"cube": np.full((n, 4, 4), np.nan), "tray": np.full((n, 4, 4), np.nan)}
-        for name, pts, s in (("cube", mesh[0], slice(0, k)), ("tray", mesh[1], slice(k, None))):
+        for name, pts, s in (("cube", mesh[0], slots[0]), ("tray", mesh[1], slots[1])):
             for t in np.where(d["obj_ok"][m][:, s].all(1))[0]:
                 R, p = _kabsch(pts, d["obj"][m][t, s])
                 self.T[name][t] = np.eye(4)
                 self.T[name][t, :3, :3], self.T[name][t, :3, 3] = R, p
+        if static_tray:                       # the tray stands still: one pose for the episode, also where it is hidden
+            ok = np.isfinite(self.T["tray"]).all((1, 2))
+            if ok.any():
+                T = self.T["tray"][np.where(ok)[0][0]].copy()
+                T[:3, 3] = np.median(self.T["tray"][ok, :3, 3], axis=0)
+                self.T["tray"][:] = T
         self.half = mesh[0][:, 2].max() / 2
         self.tray_half = np.abs(mesh[1][:, :2]).max(0)
         self.centre = self.T["cube"][:, :3, 3] + self.half * self.T["cube"][:, :3, 2]
+        if round_item:                        # its tracked axis can be anything: upright at its centre, no yaw
+            ok = np.isfinite(self.centre).all(1)
+            self.T["cube"][ok] = np.eye(4)
+            self.T["cube"][ok, :3, 3] = self.centre[ok] - [0, 0, self.half]
         A = palm_alignment()
         self.palm = np.full((n, 4, 4), np.nan)
         for t in np.where(self.ok)[0]:
@@ -94,7 +104,7 @@ class Demo:
         near = np.linalg.norm(self.hand[g, :3].mean(0) - self.centre[g])
         if near > 0.06:
             out.append(f"the fingers close {100 * near:.0f} cm from the tracked cube")
-        dz = self.T["cube"][g, 2, 3] - self.T["tray"][g, 2, 3]
+        dz = self.centre[g, 2] - self.half - self.T["tray"][g, 2, 3]       # undersides (the cube's axis may be off)
         if abs(dz) > 0.03:
             out.append(f"cube and tray {1e3 * dz:+.0f} mm apart in height")
         if np.any(np.abs(self.in_tray(p)[:2]) > self.tray_half - self.half):
@@ -104,17 +114,17 @@ class Demo:
     def in_tray(self, t):
         return (np.linalg.inv(self.T["tray"][t]) @ np.append(self.centre[t], 1))[:3]
 
-    def skill(self, kf):
+    def skill(self, kf, round_item=False):
         g, p = kf["grasp"], kf["place"]
         R = self.palm[g, :3, :3]
         yaw, pitch = np.arctan2(R[1, 2], R[0, 2]), -np.arcsin(np.clip(R[2, 2], -1, 1))
         r = palm_rotation(yaw, pitch).T @ R                       # what is left is a turn about the fingers
         roll = np.arctan2(r[1, 0], r[0, 0])
-        face = (yaw - pose_yaw(self.T["cube"][g]) + np.pi / 4) % (np.pi / 2) - np.pi / 4
+        face = 0.0 if round_item else (yaw - pose_yaw(self.T["cube"][g]) + np.pi / 4) % (np.pi / 2) - np.pi / 4
         away = rot_z(-yaw) @ (self.palm_c[kf["approach"]] - self.palm_c[g])
         carried = self.centre[g:p + 1, 2]
         return {"grasp": {"pitch_deg": round(float(np.degrees(pitch)), 1), "roll_deg": round(float(np.degrees(roll)), 1),
-                          "yaw_to_face_deg": round(float(np.degrees(face)), 1),
+                          "yaw_to_face_deg": round(float(np.degrees(face)), 1), **({"round": True} if round_item else {}),
                           "approach_dir": [round(float(v), 3) for v in away / np.linalg.norm(away)]},
                 "lift": {"height_m": round(float(np.nanmax(carried) - carried[0]), 3)},
                 "place": {"cube_in_tray_m": [round(float(v), 4) for v in self.in_tray(p)]}}
@@ -137,19 +147,40 @@ def main():
     ap.add_argument("--travel", type=float, default=0.08)
     ap.add_argument("--exclude", default="rubiks_insc", help="recordings with this name prefix (not from the glasses)")
     ap.add_argument("--out", default=str(DEPLOY / "config" / "skill_aria.yaml"))
+    ap.add_argument("--objects", default="cube,tray",
+                    help="the item and the tray: config/meshes/<name>_points.npy (or --mesh-dir), in the dataset's slot order")
+    ap.add_argument("--mesh-dir", default=str(DEPLOY / "config" / "meshes"))
+    ap.add_argument("--slots", help="their names in the dataset's meta/objects.json (several objects in one dataset), "
+                                    "e.g. 'tin can,metal bowl'; default: the item's slots first, then the tray's")
+    ap.add_argument("--round", action="store_true",
+                    help="the item is round (a can): only its centre is used, no face to turn the fingers to")
+    ap.add_argument("--static-tray", action="store_true",
+                    help="the tray never moves in the demo: its median pose stands in where it is hidden")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     if a.frames and a.episode is None:
         ap.error("--frames needs --episode")
 
     d, names = load(a.dataset)
-    mesh = [np.load(DEPLOY / "config" / "meshes" / f"{n}_points.npy").astype(float) for n in ("cube", "tray")]
+    objs = a.objects.split(",")
+    mesh = [np.load(Path(a.mesh_dir) / f"{n}_points.npy").astype(float) for n in objs]
+    if a.slots:
+        meta = json.loads((Path(a.dataset) / "meta" / "objects.json").read_text())
+        start = np.cumsum([0] + list(meta["n_points"]))
+        slots = []
+        for n, P in zip(a.slots.split(","), mesh):
+            i = meta["object_names"].index(n.strip())
+            if meta["n_points"][i] != len(P):
+                raise SystemExit(f"{n}: {meta['n_points'][i]} slots in the dataset, {len(P)} mesh points")
+            slots.append(slice(int(start[i]), int(start[i + 1])))
+    else:
+        slots = [slice(0, len(mesh[0])), slice(len(mesh[0]), len(mesh[0]) + len(mesh[1]))]
     good, bad = {}, {}
     for e in ([a.episode] if a.episode is not None else range(len(names))):
         if names[e].startswith(a.exclude):
             bad[e] = ["not an Aria recording"]
             continue
-        demo = Demo(d, e, mesh)
+        demo = Demo(d, e, mesh, slots, a.static_tray, a.round)
         try:
             kf = dict(zip(KEYS, map(int, a.frames.split(",")))) if a.frames else demo.keyframes(a.travel)
             bad_why = demo.problems(kf)
@@ -158,7 +189,7 @@ def main():
         if bad_why:
             bad[e] = bad_why
         else:
-            good[e] = (demo, kf, demo.skill(kf))
+            good[e] = (demo, kf, demo.skill(kf, a.round))
     for e, why in bad.items():
         print(f"  not used: {e:3d} {names[e]}: {'; '.join(why)}")
     if not good:
@@ -177,7 +208,7 @@ def main():
         o = FRAMES_OF[k]
         trace[k] = {"frame": t, "time_s": t / 10, "relative_to": o,
                     "wrist_pose": [[round(float(v), 4) for v in row] for row in demo.wrist_in(o, t, ref[o])[:3]]}
-    doc = {"source": {"dataset": Path(a.dataset).resolve().name, "episode": e, "recording": names[e],
+    doc = {"source": {"dataset": Path(a.dataset).resolve().name, "episode": e, "recording": names[e], "objects": objs,
                       "keyframes": "by hand" if a.frames else "automatic"}, **skill, "keyframes": trace}
     text = ("# Pick-and-place skill from one Aria demonstration, written by tools/extract_skill.py: don't edit by hand.\n"
             f"# Read by deploy/policies/scripted_pick.py; meaning of each number: the docstring of extract_skill.py.\n"

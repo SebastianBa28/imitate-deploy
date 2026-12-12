@@ -6,12 +6,13 @@
 Plays the policy at policy.hz against a fake arm (follows its command with a lag), hand and tracker, over the cube and
 box poses of the 96 lab demos (tools/scripted_layouts.json: per demo [x, y, z, yaw deg] of cube and box, base frame;
 the box's height is taken as the real table, the cube is really on it but tracked at its recorded height),
-The fake arm stops ARM_SHORT_M / ARM_SHORT_DEG short of its command, as the real one does (friction).
+The fake arm lags and then settles ARM_OFF_M / ARM_OFF_DEG off its command, steadily, as the real one does.
 Then over failures and the required comparison (both items moved 5-10 cm from a nominal layout: the Aria method against
 fixed waypoints). The cube follows the hand once the fingers have closed with it at the grasp point: this checks
 the logic, the geometry and (scipy) the reach, NOT whether the real fingers hold the cube.
 """
 import json
+import os
 import sys
 import tempfile
 from collections import Counter
@@ -26,11 +27,14 @@ from deploy.policies.base import ObjectPoints, Observation  # noqa: E402
 from deploy.policies.scripted_pick import PHASES, RunFailed, ScriptedPickPolicy, rot_deg, slerp  # noqa: E402
 from kinematics import hand  # noqa: E402
 from kinematics.arm_kinematics import Panda  # noqa: E402
-from kinematics.transforms import pose_to_matrix  # noqa: E402
+from kinematics.transforms import matrix_to_quat, pose_to_matrix, quat_to_matrix  # noqa: E402
+from scipy.spatial.transform import Rotation  # noqa: E402
 
-CONF = cfg.load(DEPLOY / "config" / "station_scripted.yaml")
+CONF = cfg.load(DEPLOY / os.environ.get("IMITATE_DEPLOY_CONFIG", "config/station_scripted.yaml"))
 CONF["policy"]["scripted"]["runs_file"] = None
-ARM_SHORT_M, ARM_SHORT_DEG = 0.012, 7.0       # the real arm: median 12 mm / 7 deg short (sim2real, 2026-12-11)
+ARM_OFF_M, ARM_OFF_DEG = 0.012, 8.0           # the real arm's steady error (2026-12-12: 6-13 mm / 3-10 deg)
+ARM_OFF_DIR = np.array([-0.6, 0.3, 0.74]) / np.linalg.norm([-0.6, 0.3, 0.74])
+ARM_OFF_AXIS = np.array([0.3, 1.0, 0.2]) / np.linalg.norm([0.3, 1.0, 0.2])
 HOME_J = np.deg2rad([2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4])       # station.yaml arm.home
 J_LO, J_HI = np.deg2rad([-166, -101, -166, -176, -166, -1, -166]), np.deg2rad([166, 101, 166, -4, 166, 215, 166])
 
@@ -44,14 +48,12 @@ def pose(p):
 
 
 def settle(pos, quat, cmd_pos, cmd_quat):
-    """One tick of the fake arm: towards its command, but it stops ARM_SHORT_M / ARM_SHORT_DEG short."""
-    d = np.linalg.norm(cmd_pos - pos)
-    if d > ARM_SHORT_M:
-        pos = pos + 0.5 * (1 - ARM_SHORT_M / d) * (cmd_pos - pos)
-    a = rot_deg(quat, cmd_quat)
-    if a > ARM_SHORT_DEG:
-        quat = slerp(quat, cmd_quat, 0.5 * (1 - ARM_SHORT_DEG / a))
-    return pos, quat
+    """One tick of the fake arm: it lags towards its command and settles ARM_OFF_M / ARM_OFF_DEG off it, steadily (the
+    real arm, 2026-12-12: 1-2 s of lag, then 6-13 mm / 3-10 deg that stay)."""
+    R_off = Rotation.from_rotvec(np.deg2rad(ARM_OFF_DEG) * ARM_OFF_AXIS).as_matrix()
+    tgt_p = cmd_pos + ARM_OFF_M * ARM_OFF_DIR
+    tgt_q = matrix_to_quat(R_off @ quat_to_matrix(cmd_quat))
+    return pos + 0.3 * (tgt_p - pos), slerp(quat, tgt_q, 0.3)
 
 
 def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0):
@@ -62,6 +64,7 @@ def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0)
     ids = np.concatenate([np.full(len(m), k) for k, m in enumerate(policy.mesh)])
     path, t = [], 100.0
     t_start, ready = t, None             # ready: when the fake tracker has found the objects again
+    inits, dragged_at = [], 0.0
 
     def observe():
         xyz = np.concatenate([m @ T[:3, :3].T + T[:3, 3] for m, T in zip(policy.mesh, (cube, box))])
@@ -69,6 +72,8 @@ def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0)
         if ready is None or t < ready:
             return Observation(t=t, hand_q=q.copy(), arm_pos=pos.copy(), arm_quat=quat.copy(),
                                objects=ObjectPoints(xyz=xyz + 0.1, obj_id=ids, t=min(t, t_start)))   # the old scene's
+        if fail == "miss, dragged" and misses and not (ready and ready > dragged_at):
+            xyz[ids == 0, 0] += 0.03                       # the tracker stays where the hand dragged it, until init
         if fail == "lost":
             xyz[:] = np.nan
         elif fail == "moving":
@@ -84,6 +89,7 @@ def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0)
             act = policy.act(observe())
             if policy.tracker_command:
                 policy.tracker_command, ready = None, t + 8.0
+                inits.append(t)
             path.append((ph, pose_to_matrix(act.arm_pos, act.arm_quat)))
             if not preview:
                 if not (fail == "stuck" and ph == "descend"):
@@ -92,9 +98,10 @@ def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0)
                 palm = policy.robot.palm_pose(pos, quat, q)
                 point = palm[:3, :3] @ policy.obj_in_palm + palm[:3, 3]
                 if ph == "close" and policy.phase == "lift":
-                    near = np.linalg.norm(point - policy._centre(cube)) < 0.02
-                    miss = fail == "always miss" or (fail == "miss once" and misses == 0)
+                    near = np.linalg.norm(point - policy._centre(cube)) < 0.01   # aimed within 1 cm
+                    miss = fail == "always miss" or (fail in ("miss once", "miss, dragged") and misses == 0)
                     misses += miss
+                    dragged_at = t
                     held = np.linalg.inv(palm) @ cube if near and not miss else None
                 elif ph in ("release", "reopen") and held is not None:
                     held = None
@@ -228,8 +235,9 @@ def main():
     # --- failures, on the first layout that works ---
     cube, box = next((c, b) for c, b, _ in layouts if simulate(ScriptedPickPolicy(None, CONF), c, b)[0] == "done: cube in the tray")
     run = lambda **kw: simulate(p, cube, box, **kw)   # noqa: E731
-    for fail, want in (("miss once", "done: cube in the tray"), ("always miss", "stopped: lift: the cube did not come up"),
-                       ("stuck", "stopped: descend: the arm stopped"), ("lost", "stopped: detect: the cube or the tray is not tracked"),
+    for fail, want in (("miss once", "done: cube in the tray"), ("miss, dragged", "done: cube in the tray"),
+                       ("always miss", "stopped: check: the cube stayed on the table"),
+                       ("stuck", "stopped: descend: the hand stopped"), ("lost", "stopped: detect: the cube or the tray is not tracked"),
                        ("moving", "stopped: locate: the cube or the tray is moving")):
         p = ScriptedPickPolicy(None, CONF)
         out, path, _ = run(fail=fail)

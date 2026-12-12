@@ -1,0 +1,20 @@
+# The same pick and place with a new item and tray: the tin can into the metal bowl, from its own Aria demo
+# (datasets/imitate-demo episode 2, cilinder+bowl_dec12; tools/extract_skill.py ... --episode 2 --objects tin,bowl
+# --slots "tin can,metal bowl" --round --static-tray --out config/skill_aria_tin.yaml). Same fingers as the cube.
+#   IMITATE_DEPLOY_CONFIG=config/station_scripted_tin.yaml pixi run --as-is -e pose real-fp
+# Meshes: config/meshes/tin.obj + tin_points.npy, bowl.obj + bowl_points.npy (from the demo's processing).
+extends: station_scripted.yaml
+policy:
+  scripted:
+    skill_file: config/skill_aria_tin.yaml
+    runs_file: .cache/scripted_runs_tin.jsonl   # apart from the cube's trials
+    steady_mm: 15.0                 # the shiny bowl and tin jitter 5-10 mm while still (bowl fit ~0.2, 2026-12-12)
+    hand_file: config/scripted_grasp_tin.yaml   # the grasp lower on the can, toward the thumb
+    aim_back_m: 0.08                # with that grasp the open fingertips hung level with the lid at 0.045 and the
+                                    # aim corrections (2-3 cm) pushed the tin away; at 0.08 they are ~19 mm above it
+    squeeze_deg: 25.0               # the tin is heavier than the cube and slipped down while lifting at 10
+vision:
+  prompts: ["tin can", "metal bowl"]
+  n_points: [200, 300]
+  fp:
+    objects: [tin, bowl]

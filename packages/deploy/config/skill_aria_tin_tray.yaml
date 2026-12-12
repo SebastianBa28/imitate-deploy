@@ -1,0 +1,63 @@
+# Tin can into the cardboard tray: no demo of this pair, so two demos combined (not by extract_skill.py):
+#   grasp (pick) from the tin demo  = config/skill_aria_tin.yaml (imitate-demo episode 2, tin can -> metal bowl)
+#   lift from the tin demo too (with the cube demo's 0.196 the arm could not reach 7/40 moved layouts)
+#   place from the cube demo        = config/skill_aria.yaml (lower_table_dec10_84, cube -> cardboard tray)
+# Read by deploy/policies/scripted_pick.py; regenerate both sources with tools/extract_skill.py, then this.
+source:
+  pick:
+    dataset: imitate-demo
+    episode: 2
+    recording: cilinder+bowl_dec12
+    objects: [tin, bowl]
+    keyframes: automatic
+  place: {dataset: dataset, episode: 79, recording: lower_table_dec10_84, keyframes: automatic}
+grasp:
+  pitch_deg: 24.8
+  roll_deg: 18.3
+  yaw_to_face_deg: 0.0
+  round: true
+  approach_dir: [-0.317, 0.355, 0.879]
+lift: {height_m: 0.095}
+place:
+  cube_in_tray_m: [0.0105, 0.0034, 0.0279]
+keyframes:
+  approach:
+    frame: 11
+    time_s: 1.1
+    relative_to: cube
+    wrist_pose:
+    - [0.884, -0.3363, 0.3249, -0.0656]
+    - [-0.3721, -0.0854, 0.9242, -0.0994]
+    - [-0.2831, -0.9379, -0.2006, 0.2166]
+  grasp:
+    frame: 17
+    time_s: 1.7
+    relative_to: cube
+    wrist_pose:
+    - [0.8358, -0.4376, 0.3314, -0.0255]
+    - [-0.4693, -0.2566, 0.8449, -0.0799]
+    - [-0.2847, -0.8618, -0.4199, 0.149]
+  lift:
+    frame: 23
+    time_s: 2.3
+    relative_to: cube
+    wrist_pose:
+    - [0.8968, -0.427, 0.1162, -0.0838]
+    - [-0.2514, -0.2755, 0.9279, -0.044]
+    - [-0.3641, -0.8613, -0.3544, 0.2399]
+  place:
+    frame: 39
+    time_s: 3.9
+    relative_to: tray
+    wrist_pose:
+    - [-0.164, 0.2235, -0.9608, 0.1027]
+    - [0.9706, -0.1377, -0.1976, 0.0188]
+    - [-0.1764, -0.9649, -0.1943, 0.1075]
+  release:
+    frame: 46
+    time_s: 4.6
+    relative_to: tray
+    wrist_pose:
+    - [-0.1199, 0.149, -0.9815, 0.0881]
+    - [0.9631, -0.2225, -0.1514, 0.0512]
+    - [-0.2409, -0.9635, -0.1168, 0.184]

@@ -32,6 +32,16 @@ def _load_file(path, seen=()):
     return _merge(_load_file(path.parent / parent, (*seen, path)), conf)
 
 
+def current_path():
+    """The config this process started with, as given ($IMITATE_DEPLOY_CONFIG, e.g. config/station_scripted.yaml)."""
+    return os.environ.get("IMITATE_DEPLOY_CONFIG") or "config/station.yaml"
+
+
+def profiles(conf):
+    """station.profiles: {label: config path} (the GUI's object choice; the tracker and the policy reload)."""
+    return dict((conf.get("station") or {}).get("profiles") or {})
+
+
 def load(path=None):
     path = Path(path or os.environ.get("IMITATE_DEPLOY_CONFIG") or DEFAULT_CONFIG).expanduser()
     if not path.is_absolute() and not path.exists():

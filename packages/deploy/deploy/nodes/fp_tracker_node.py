@@ -8,7 +8,8 @@ always the newest is used) and the objects' fixed slots are published on OBJECT_
 = config/meshes/<object>_points.npy moved by the pose). TRACKER_STATE (latched JSON: status
 idle|initializing|tracking|lost, message, cameras, prompts, init report; 1 Hz and on change): "lost" when an
 object's best fit stays below vision.fp.fit_min for vision.lost_s (FoundationPose keeps a pose; send init again
-to re-register). TRACKER_METRICS per tracked frame: compute per camera, fit and valid points per object, lag,
+to re-register). "profile <config>" (the GUI's object choice): track the objects of another config
+(vision.prompts, fp.objects, n_points; the networks stay loaded, so it takes seconds), then init again. TRACKER_METRICS per tracked frame: compute per camera, fit and valid points per object, lag,
 skipped frames.
 Frames come from oak_node (contract.camera_color/depth): this node never opens a camera.
 Needs the pixi `pose` env and a GPU.
@@ -37,6 +38,7 @@ class FPTrackerNode(Node):
     def __init__(self):
         super().__init__("tracker_node")
         conf = cfg.load()
+        self.config = cfg.current_path()
         vc, cc = conf["vision"], conf["cameras"]
         fc = vc.get("fp") or {}
         dyn = ParameterDescriptor(dynamic_typing=True)
@@ -110,8 +112,11 @@ class FPTrackerNode(Node):
         return cb
 
     def on_command(self, msg):
-        cmd = msg.data.strip().lower()
-        if cmd in ("init", "stop"):
+        raw = msg.data.strip()
+        cmd = raw.lower()
+        if cmd.startswith("profile "):
+            self.commands.put(("profile", raw.split(None, 1)[1]))
+        elif cmd in ("init", "stop"):
             self.commands.put(cmd)
         else:
             self.get_logger().warning(f"unknown tracker command {cmd!r}")
@@ -139,6 +144,9 @@ class FPTrackerNode(Node):
             elif cmd == "stop":
                 self.tracker.stop()
                 self.set_status("idle", "stopped")
+            elif isinstance(cmd, tuple):
+                done_t, done_n = {}, {}
+                self.do_profile(cmd[1])
             if not self.tracker.tracking or time.monotonic() < next_t:
                 time.sleep(0.005)
                 continue
@@ -184,6 +192,29 @@ class FPTrackerNode(Node):
         self.set_status("tracking", f"registered after {time.perf_counter() - t0:.1f} s: " + "; ".join(parts))
         return {c: t for c, (t, _, _) in fr.items()}
 
+    def do_profile(self, path):
+        """Track the objects of another config (one of station.profiles); the rest of its vision section is used
+        too, except the cameras and the segmenter."""
+        try:
+            conf = cfg.load(path)
+            if path not in cfg.profiles(conf).values():
+                raise ValueError(f"{path} is not one of station.profiles")
+            vc = conf["vision"]
+            fc = vc.get("fp") or {}
+            self.set_status("initializing", f"loading the objects of {path}")
+            self.tracker.set_objects(vc["prompts"], fc.get("objects", ["cube", "tray"]), vc["n_points"],
+                                     fc.get("mesh_dir", "config/meshes"), log=self.get_logger().info)
+        except Exception as e:  # noqa: BLE001
+            self.set_status("idle", f"profile {path} failed: {e}")
+            return
+        t = self.tracker
+        t.fit_tol, t.fit_min = float(fc.get("fit_tol_m", 0.015)), float(fc.get("fit_min", 0.5))
+        t.agree_mm, t.agree_deg = fc.get("agree_mm", 15.0), fc.get("agree_deg", 10.0)
+        t.reg_iter, t.track_iter = int(fc.get("reg_iter", 5)), int(fc.get("track_iter", 2))
+        self.prompts, self.lost_s, self.config = list(vc["prompts"]), float(vc.get("lost_s", 2.0)), path
+        self.last_good, self.report = {}, None
+        self.set_status("idle", f"objects {', '.join(self.prompts)} ({path}): Track objects to start")
+
     def tick_metrics(self, t_start, t_frame, compute, out, skipped):
         """One JSON object per tracked frame on TRACKER_METRICS (wall-clock s): t_frame capture time per camera,
         compute per camera (all objects), lag = now - newest frame, dropped = frames skipped since the last one
@@ -228,7 +259,7 @@ class FPTrackerNode(Node):
 
     def publish_state(self):
         st = {"status": self.status, "message": self.message, "cameras": self.names, "prompts": self.prompts,
-              "backend": "foundationpose", "report": self.report}
+              "objects": self.tracker.objects, "config": self.config, "backend": "foundationpose", "report": self.report}
         self.state_pub.publish(String(data=json.dumps(st)))
 
     def stop(self):

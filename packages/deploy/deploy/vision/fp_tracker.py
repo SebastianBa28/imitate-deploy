@@ -130,7 +130,6 @@ class FoundationPoseTracker:
     def __init__(self, cams, segmenter, prompts, objects, n_points, mesh_dir="config/meshes", reg_iter=5, track_iter=2,
                  fit_tol_m=0.015, fit_min=0.5, agree_mm=15.0, agree_deg=10.0, drop_weak=False, debug_dir=None, log=print):
         import torch
-        import trimesh
 
         self.torch = torch
         self.cams = cams                                  # {name: CameraModel}, ordered; the first registers first
@@ -147,33 +146,50 @@ class FoundationPoseTracker:
         self.T_cam_base = {c: np.linalg.inv(T) for c, T in self.T_base_cam.items()}
         mesh_dir = cfg.resolve(mesh_dir)
 
-        self.points, meshes = [], []
-        for name, n in zip(self.objects, n_points):
+        estimater, self.Utils = import_fp()
+        self.debug_dir = str(debug_dir or cfg.DEPLOY_ROOT / ".cache" / "fp_debug")
+        self.estimater = estimater
+        self.scorer, self.refiner = estimater.ScorePredictor(), estimater.PoseRefinePredictor()   # the networks: kept
+        self.glctx = estimater.dr.RasterizeCudaContext()
+        self.est = []
+        self.set_objects(self.prompts, self.objects, n_points, mesh_dir, log)
+        self.gpu = segmenter.device
+        self._seg_on("cpu")
+        self.stop()
+
+    def set_objects(self, prompts, objects, n_points, mesh_dir="config/meshes", log=print):
+        """Track other objects (vision.prompts, vision.fp.objects, vision.n_points of another config): loads their
+        meshes and slots, keeps the networks. Tracking stops; send init again."""
+        import trimesh
+        torch = self.torch
+        if not (len(prompts) == len(objects) == len(n_points)):
+            raise ValueError(f"vision.prompts {list(prompts)}, vision.fp.objects {list(objects)} and vision.n_points "
+                             f"{list(n_points)} must have the same length (one per object, in the dataset's order)")
+        mesh_dir = cfg.resolve(mesh_dir)
+        points, meshes = [], []
+        for name, n in zip(objects, n_points):
             pf, mf = mesh_dir / f"{name}_points.npy", mesh_dir / f"{name}.obj"
             pts = np.load(pf).astype(np.float64)
             if pts.shape != (int(n), 3):
                 raise ValueError(f"{pf}: {pts.shape} points, vision.n_points wants {int(n)} "
                                  "(tools/sample_mesh_points.py makes them)")
-            self.points.append(pts)
+            points.append(pts)
             meshes.append(trimesh.load(mf, force="mesh"))
-        self.obj_id = np.concatenate([np.full(len(p), k, np.uint8) for k, p in enumerate(self.points)])
-
-        estimater, self.Utils = import_fp()
-        debug_dir = str(debug_dir or cfg.DEPLOY_ROOT / ".cache" / "fp_debug")
-        scorer, refiner = estimater.ScorePredictor(), estimater.PoseRefinePredictor()
-        glctx = estimater.dr.RasterizeCudaContext()
-        self.est, self.syms, self.from_c = [], [], []
+        self.stop()
+        self.est = []                                 # the old objects' GPU buffers go
+        torch.cuda.empty_cache()
+        self.prompts, self.objects, self.points = list(prompts), list(objects), points
+        self.obj_id = np.concatenate([np.full(len(p), k, np.uint8) for k, p in enumerate(points)])
+        self.syms, self.from_c = [], []
         for name, mesh in zip(self.objects, meshes):
-            e = estimater.FoundationPose(model_pts=mesh.vertices, model_normals=mesh.vertex_normals, mesh=mesh,
-                                         scorer=scorer, refiner=refiner, glctx=glctx, debug=0, debug_dir=debug_dir)
+            e = self.estimater.FoundationPose(model_pts=mesh.vertices, model_normals=mesh.vertex_normals, mesh=mesh,
+                                              scorer=self.scorer, refiner=self.refiner, glctx=self.glctx, debug=0,
+                                              debug_dir=self.debug_dir)
             self.est.append(e)
             self.from_c.append(torch.linalg.inv(e.get_tf_to_centered_mesh()))     # centred mesh -> mesh
             self.syms.append(symmetries(mesh))
             log(f"{name}: {len(mesh.vertices)} vertices, extents {np.round(mesh.extents * 1e3, 1)} mm, "
                 f"{len(self.syms[-1])} symmetric orientation(s)")
-        self.gpu = segmenter.device
-        self._seg_on("cpu")
-        self.stop()
 
     # --- state ---
     @property
@@ -305,7 +321,7 @@ class FoundationPoseTracker:
             return None
         xyz = np.full((len(self.obj_id), 3), np.nan, np.float32)
         off = 0
-        stats = {"valid": {}, "fit": {}, "state": {}, "used": {}, "two_view": 0, "disagree": 0}
+        stats = {"valid": {}, "fit": {}, "state": {}, "used": {}, "two_view": 0, "disagree": 0, "diff": {}}
         for k, pts in enumerate(self.points):
             p = self.prompts[k]
             P = self.pose.get(k)
@@ -321,5 +337,7 @@ class FoundationPoseTracker:
             stats["fit"][p] = round(fit, 3)
             stats["state"][p] = self.state.get(k, "missing" if P is None else "registered")
             stats["used"][p] = self.used.get(k, [])
+            if k in self.diff:                                   # the first two cameras' poses: mm, deg apart
+                stats["diff"][p] = [round(float(x), 1) for x in self.diff[k]]
             off += len(pts)
         return TrackerOutput(xyz=xyz, obj_id=self.obj_id, t=self.t, stats=stats)

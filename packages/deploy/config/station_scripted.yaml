@@ -27,16 +27,24 @@ policy:
     place_wall_m: 0.03              # ... parts of the hand inside the tray this far from its walls
     start_at_home: true             # Start refuses unless the arm is at arm.home: the same start pose for every run
     retreat_m: 0.08
-    # the real arm settles 12 mm / 7 deg short (median; up to 19 mm / 12 deg: sim2real branch, 2026-12-11)
-    reach_tol_m: 0.025              # a move is done this close ...
-    reach_tol_deg: 14.0
-    precise_tol_m: 0.005            # ... the moves to the cube and into the tray this close: they correct themselves
+    # The real arm settles off its command, steadily (1-2 s of lag, then 6-13 mm / 3-10 deg that stay, depending on
+    # the pose: 2026-12-12). At the grasp point, ~20 cm from the flange, that is 3-4 cm: the precise moves (PRECISE in
+    # scripted_pick.py: aim, descend, transport, place) are corrected at the grasp point until it is there.
+    aim_back_m: 0.045               # `aim` stops this far back along the approach from the grasp, clear of the cube,
+                                    # and is corrected there; `descend` keeps that correction (and corrects further)
+    reach_tol_m: 0.025              # a move is done when the flange is this close ...
+    reach_tol_deg: 20.0
+    precise_tol_m: 0.005            # ... a precise one when the grasp point is this close
     precise_tol_deg: 3.0
-    correct_every_s: 0.6            # a correction this often once the move's profile has ended ...
-    correct_gain: 0.8               # ... of this share of the remaining error ...
-    max_correction_m: 0.03          # ... in all at most this much
+    settled_s: 0.5                  # corrected only once the arm has settled: moved less than settled_mm /
+    settled_mm: 1.5                 # settled_deg over settled_s ...
+    settled_deg: 0.3
+    correct_every_s: 1.0            # ... at most this often ...
+    correct_gain: 0.8               # ... by this share of the remaining error at the grasp point ...
+    max_correction_m: 0.07          # ... in all at most this much
     max_correction_deg: 15.0
     step_timeout_s: 5.0             # the run stops if a move hasn't arrived this long after its profile ended
+    precise_timeout_s: 12.0         # ... a precise one (several corrections, each after the arm has settled)
     # hand
     close_s: 1.0
     open_s: 1.0
@@ -55,11 +63,32 @@ policy:
                                     # the higher of the tracked undersides. -0.014: the Dec 11 calibration's table plane
                                     # near x 0.5, y 0 (-10.5 mm) less the 3.5 mm the real table is below it (sim2real
                                     # touch test, 2026-12-12). Redo after a new hand-eye calibration.
-    check_lift: true                # after the lift the tracked cube must have risen too
+    check_lift: true                # after the lift: is the tracked cube still on the table? (= missed, retry)
+    check_s: 0.6                    # poses collected (median) at the top of the lift, arm held
+    miss_height_m: 0.025            # missed = tracked cube within this of its height when picked (2026-12-12: misses
+                                    # 0-3 mm, held cubes 49+ mm: tracked only part of the way up while in the hand)
+    retrack_m: 0.015                # after a miss the tracked cube this far from where it was picked: register the
+                                    # objects again (from where the hand is) instead of trusting the tracker (it can stay
+                                    # where the hand dragged it: 23-31 mm after the misses of 2026-12-12)
+    relocate_timeout_s: 5.0         # a retry from where the hand is gives up after this (detect: detect_timeout_s) and
+                                    # goes back to the start pose to detect there
     max_retries: 2
-    time_limit_s: 90.0              # a trial's limit: no retry unless retry_needs_s is left
-    retry_needs_s: 52.0             # detect to verify, from the failed lift
+    time_limit_s: 90.0              # a trial's limit: no retry unless this much is left:
+    retry_needs_s: 35.0             # ... from the check to verify, retry from where the hand is (estimate)
+    redetect_needs_s: 50.0          # ... same, registering the objects again first
     verify_s: 3.0                   # at the end: is the cube still in the tray after this?
     detect_min_s: 2.0               # object poses older than this after asking the tracker for new ones are ignored
     detect_timeout_s: 30.0          # segmentation + registration of both objects
     runs_file: .cache/scripted_runs.jsonl   # one line per run; null = off
+vision:
+  fp:
+    agree_mm: 25.0                  # station.yaml 15 / 10: oak and oak_1 put the cube 10-15 mm apart (and turned), at
+    agree_deg: 30.0                 # the limits, so it flipped between their average and one camera (5-8 mm jumps,
+                                    # 2026-12-12; a camera left out is restarted from the other's pose, so it
+                                    # keeps crossing the limit). Metrics: tracker diff.<prompt> = [mm, deg] apart.
+station:
+  profiles:                         # the Policy card's "Task" choice: the policy and the tracker load that config
+    "Cube → cardboard box": config/station_scripted.yaml       # (in place, idle only), then Track objects
+    "Cube → metal bowl": config/station_scripted_cube_bowl.yaml   # pick from the cube demo, place from the tin's
+    "Tin → metal bowl": config/station_scripted_tin.yaml
+    "Tin → cardboard box": config/station_scripted_tin_tray.yaml   # pick from the tin demo, place from the cube's

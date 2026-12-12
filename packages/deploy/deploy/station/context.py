@@ -55,12 +55,23 @@ class StationContext:
             events.add("warn", "station", f"camera calibration not loaded, no overlays: {e}")
             self.cams = {}
         self.robot_hand = RobotHand(conf["arm"]["T_flange_mount"])
-        self.prompts = list((conf.get("vision") or {}).get("prompts") or [])
+        self._prompts = list((conf.get("vision") or {}).get("prompts") or [])
+        self._objects = list(((conf.get("vision") or {}).get("fp") or {}).get("objects") or [])
         self.domain = os.environ.get("ROS_DOMAIN_ID", "0")
         self._pool = QThreadPool.globalInstance()
         self._result = _Result()
         self._result.done.connect(self._on_done)
         self._listeners = []
+
+    @property
+    def prompts(self):
+        """Object names in obj_id order: the tracker's (they change with a profile switch), else the config's."""
+        return list((self.bridge.tracker_state or {}).get("prompts") or self._prompts)
+
+    @property
+    def object_names(self):
+        """Mesh names (cube, tray, tin, ...) in the same order, when the tracker reports them."""
+        return list((self.bridge.tracker_state or {}).get("objects") or self._objects)
 
     @staticmethod
     def now():
@@ -76,13 +87,20 @@ class StationContext:
         self._listeners.append(fn)
 
     def run_command(self, target, cmd):
-        """target: policy (start|preview|stop|reset|home), tracker (init|stop), hand (estop|torque_on|torque_off),
+        """target: policy (start|preview|stop|reset|home), tracker (init|stop), profile (a config path of
+        station.profiles: policy and tracker switch objects), hand (estop|torque_on|torque_off),
         all (estop = policy stop + hand estop). Never blocks the GUI."""
         b = self.bridge
         if target == "policy":
             fn = lambda: b.send_policy(cmd)  # noqa: E731
         elif target == "tracker":
             fn = lambda: b.send_tracker(cmd)  # noqa: E731
+        elif target == "profile":                   # cmd = a config path of station.profiles: policy + tracker reload
+
+            def fn():
+                ok1, m1 = b.send_policy("profile " + cmd)
+                ok2, m2 = b.send_tracker("profile " + cmd)
+                return ok1 and ok2, f"policy: {m1}; tracker: {m2}"
         elif target == "hand" and cmd == "estop":
             fn = lambda: b.call_setbool(b.estop_client, True)  # noqa: E731
         elif target == "hand" and cmd in ("torque_on", "torque_off"):

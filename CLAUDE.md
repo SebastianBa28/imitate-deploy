@@ -162,13 +162,20 @@ nodes). No linter, formatter or tests are configured.
   `config/skill_aria.yaml` (palm tilt and finger direction at the grasp, approach direction, carry height, where the cube
   ends up in the tray; all relative to cube / tray); `deploy/policies/scripted_pick.py:ScriptedPickPolicy` puts it on the
   cube and tray where they are now (poses = rigid fit of `config/meshes/*_points.npy` to the FoundationPose slots) and
-  runs detect → approach → grasp → lift (tracked cube must rise, else retry) → place → verify. The moves down to the cube and into
-  the tray correct for the arm settling short (~12 mm / 7 deg, sim2real branch). Fingers: the robot's own
+  runs detect → approach → grasp → lift → check (tracked cube still on the table = missed: reopen in place, plan again from there; re-register first if the tracked cube drifted > `retrack_m`, as the hand drags its tracked pose 1-3 cm while covering it) → place → verify. The arm settles 6-13 mm / 3-10 deg off its command
+  (steady, after 1-2 s of lag; 2026-12-12), 3-4 cm at the grasp point ~20 cm out: `aim` stops 4.5 cm before the cube and corrects until the grasp point is within 5 mm, `descend` keeps that correction (same for transport → place); `tools/capture_grasp.py` saves camera frames + state during descend/close for checking the aim. Fingers: the robot's own
   preset, `config/scripted_grasp.yaml`. Required comparison: `config/station_fixed.yaml` (fixed waypoints from
   `tools/trials.py nominal`). Trial table: `tools/trials.py label|table`. Offline: `python tools/scripted_dryrun.py` (logic,
   geometry, reach; not the physical grasp). policy_node: the policy can command the tracker (`tracker_command`), skip the
   stale-points check (`checks_objects_itself`), end a run (`finished`) and is told of stops (`ended`). The task's rules:
-  `Untitled presentation.pdf` in the folder above the repo. Not yet run on the robot.
+  `Untitled presentation.pdf` in the folder above the repo. Other objects: `config/station_scripted_tin.yaml` (tin can
+  into a metal bowl, skill from `datasets/imitate-demo` episode 2, gitignored, from the HF dataset RWR-Imitate/imitate-demo;
+  `extract_skill.py --objects tin,bowl --slots "tin can,metal bowl" --round --static-tray`; `round` = no faces, the
+  preferred finger direction); `station_scripted_tin_tray.yaml` = tin into the cardboard tray, no demo of the pair:
+  grasp + lift from the tin demo, place from the cube demo (`skill_aria_tin_tray.yaml`, combined by hand); `station_scripted_cube_bowl.yaml` = the
+  reverse (cube demo's grasp + lift, tin demo's place; imitate-demo episode 4 is a real cube+bowl demo, kept aside to
+  compare with). Switch in the GUI: Policy card "Task" = `station.profiles` (label -> config); policy_node
+  and the tracker take `profile <config>` (idle only; the tracker keeps its networks, ~5-11 s), then Track objects.
 - **Human-like retargeting** (ported 2026-12-10 from `origin/retarget/human-to-orca`, `imitate_common` → `kinematics`;
   that branch's `packages/retarget/README.md` has the measurements): `policy.hand_scale.file:
   config/retarget/hand_scale.json` = knuckle-anchored `HandScaler` (palm 0.92, fingers 0.85–1.02, human knuckles;

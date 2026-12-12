@@ -5,6 +5,8 @@ HAND_COMMAND / ARM_POSE_CMD (start moves the robot). preview runs the policy the
 but sends nothing to the robot (no arm controller needed): its targets show on the dashboard in green.
 "set {json}" changes the policy's live parameters (PointTrackPolicy: window_s, k, lookahead_s, replan_every)
 in any status; the values in use are in /policy/state "params" (not saved to station.yaml).
+"profile <config>" (idle or fault only; the GUI's object choice, one of station.profiles): load the policy of another
+config (its policy and vision sections; arm, rates and limits stay). /policy/state "config" = the one in use.
 While running or previewing, every tick is published on POLICY_DEBUG (JSON: the policy's prediction and target,
 the flange command after the workspace clip, its step from the measured flange; publish_debug).
 Every action goes out as the policy produced it, except: hand targets clamped to the ROMs and arm targets
@@ -50,6 +52,7 @@ class PolicyNode(Node):
     def __init__(self):
         super().__init__("policy_node")
         self.conf = cfg.load()
+        self.config = cfg.current_path()
         pc, ac = self.conf["policy"], self.conf["arm"]
         self.policy = load_policy(self.conf)
         self.uses_arm = bool(pc.get("uses_arm", True))
@@ -146,6 +149,10 @@ class PolicyNode(Node):
         if cmd.startswith("set "):     # live tuning: "set {json}" -> policy.set_params (any status)
             ok, why = self.set_params(raw[4:])
             cmd = "set " + raw[4:]
+        elif cmd.startswith("profile "):
+            path = raw.split(None, 1)[1]
+            ok, why = self.set_profile(path)
+            cmd = "profile " + path
         else:
             ok, why = self.run_command(cmd)
         self.message = f"{cmd}: {'ok' if ok else why}"
@@ -166,6 +173,24 @@ class PolicyNode(Node):
             setter(d)
         except Exception as e:  # noqa: BLE001
             return False, str(e)
+        return True, ""
+
+    def set_profile(self, path):
+        if self.status not in ("idle", "fault"):
+            return False, f"not while {self.status}"
+        try:
+            conf = cfg.load(path)
+            if path not in cfg.profiles(conf).values():
+                return False, f"{path} is not one of station.profiles"
+            policy = load_policy(conf)
+        except Exception as e:  # noqa: BLE001
+            return False, f"could not load it: {e}"
+        if bool(getattr(policy, "needs_object_points", False)) != self.needs_objects:
+            return False, "its policy differs in needing object points: restart the station with it instead"
+        self.conf = {**self.conf, "policy": conf["policy"], "vision": conf.get("vision", self.conf.get("vision"))}
+        self.policy, self.config, self.status = policy, path, "idle"
+        self.obj_stale = float((self.conf.get("vision") or {}).get("stale_s", 2.0))
+        self.objects = self.t_objects = None          # the old objects' points: not these
         return True, ""
 
     def run_command(self, cmd):
@@ -303,7 +328,7 @@ class PolicyNode(Node):
 
     def publish_state(self):
         state = {"status": self.status, "message": self.message, "steps": self.steps,
-                 "plugin": self.conf["policy"]["plugin"], "uses_arm": self.uses_arm,
+                 "plugin": self.conf["policy"]["plugin"], "uses_arm": self.uses_arm, "config": self.config,
                  "home_configured": self.home is not None}
         params = getattr(self.policy, "params", None)
         if params is not None:

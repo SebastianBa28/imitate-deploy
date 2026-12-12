@@ -36,10 +36,8 @@ class LiveValuesDock(StationCard):
         super().__init__(ctx)
         vc = ctx.conf.get("vision") or {}
         fc = vc.get("fp") or {}
-        names = list(fc.get("objects") or [])
         self.fit_min = float(fc.get("fit_min", 0.5))
-        # (prompt, label): the meshes' names (cube, tray) when configured, else the prompts
-        self.objects = [(p, (names[i] if i < len(names) else p).capitalize()) for i, p in enumerate(ctx.prompts)]
+        self.objects = self._labels()
         self.r_wrist = theme.readout("Wrist error")
         self.r_fit = [theme.readout(f"{label} fit") for _, label in self.objects]
         self.r_lag = theme.readout("Tracker latency")
@@ -62,6 +60,11 @@ class LiveValuesDock(StationCard):
             grid.setColumnStretch(c, 1)
         grid.setRowStretch((len(items) + cols - 1) // cols, 1)
         self.setWidget(body)
+
+    def _labels(self):
+        """(prompt, label) per object: the meshes' names (cube, tray) when known, else the prompts."""
+        names = self.ctx.object_names
+        return [(p, (names[i] if i < len(names) else p).capitalize()) for i, p in enumerate(self.ctx.prompts)]
 
     def _metric(self, name, now):
         t, v = self.ctx.store.last(name)
@@ -93,6 +96,11 @@ class LiveValuesDock(StationCard):
             r.value.setStyleSheet(style)
 
     def refresh(self, now):
+        objs = self._labels()                     # a profile switch changes the objects (same count: two)
+        if objs != self.objects and len(objs) == len(self.r_fit):
+            self.objects = objs
+            for (_, label), r in zip(objs, self.r_fit):
+                r.label.setText(f"{label} fit")
         w = self._wrist_err_mm(now)
         self._set(self.r_wrist, "–" if w is None else f"{w:.1f} mm")
         for (prompt, _), r in zip(self.objects, self.r_fit):

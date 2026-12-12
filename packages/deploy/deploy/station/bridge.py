@@ -251,7 +251,7 @@ class StationBridge(Node):
 
     # --- commands -------------------------------------------------------------------------
     def send_tracker(self, cmd):
-        if cmd not in ("init", "stop"):
+        if cmd not in ("init", "stop") and not cmd.startswith("profile "):
             raise ValueError(f"unknown tracker command {cmd!r}")
         self.tracker_cmd_pub.publish(String(data=cmd))
         if self.count_subscribers(contract.TRACKER_COMMAND) == 0:
@@ -259,7 +259,7 @@ class StationBridge(Node):
         return True, "sent"
 
     def send_policy(self, cmd):
-        if cmd not in POLICY_COMMANDS and not cmd.startswith("set {"):
+        if cmd not in POLICY_COMMANDS and not cmd.startswith(("set {", "profile ")):
             raise ValueError(f"unknown policy command {cmd!r}")
         self.policy_cmd_pub.publish(String(data=cmd))
         if self.count_subscribers(contract.POLICY_COMMAND) == 0:

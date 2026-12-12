@@ -2,6 +2,7 @@
 
     cd packages/deploy
     python tools/trials.py nominal                  # the last successful run's waypoints -> config/fixed_waypoints.yaml
+    python tools/trials.py nominal --last           # the last run's, judged a success by eye (its check missed the cube)
     python tools/trials.py label --layout 1 --success            # judge the last run: cube fully in the tray for 3 s
     python tools/trials.py label --layout 1 --fail "slipped out while lifting" [--intervention]
     python tools/trials.py label --layout 1 --fail "..." --exploratory     # a practice run: kept, not counted
@@ -39,8 +40,11 @@ def rows():
         return list(csv.DictReader(f))
 
 
-def nominal(_):
-    good = [r for r in runs() if r["method"] == "aria" and r["outcome"] == "cube in the tray" and r["plan"]]
+def nominal(a):
+    ok = ("cube in the tray", "cube not seen in the tray") if a.last else ("cube in the tray",)
+    good = [r for r in runs() if r["method"] == "aria" and r["outcome"] in ok and r["plan"]]
+    if a.last and good and good[-1] is not runs()[-1] and good[-1]["time"] != runs()[-1]["time"]:
+        raise SystemExit(f"the last run ({runs()[-1]['time']}) ended with: {runs()[-1]['outcome']}: not usable")
     if not good:
         raise SystemExit("no successful run with the Aria method yet: do the nominal run first")
     r = good[-1]
@@ -101,7 +105,9 @@ def table(_):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("nominal").set_defaults(run=nominal)
+    n = sub.add_parser("nominal")
+    n.add_argument("--last", action="store_true", help="use the last run, judged a success by eye")
+    n.set_defaults(run=nominal)
     sub.add_parser("table").set_defaults(run=table)
     p = sub.add_parser("label")
     p.set_defaults(run=label)

@@ -1,0 +1,13 @@
+# The tin can into the cardboard tray. No demo of this pair: the pick comes from the tin demo, the lift and the place
+# from the cube demo (config/skill_aria_tin_tray.yaml says how it was combined). Same fingers and squeeze as the tin.
+#   IMITATE_DEPLOY_CONFIG=config/station_scripted_tin_tray.yaml pixi run --as-is -e pose real-fp   (or the GUI's Task)
+extends: station_scripted_tin.yaml
+policy:
+  scripted:
+    skill_file: config/skill_aria_tin_tray.yaml
+    runs_file: .cache/scripted_runs_tin_tray.jsonl
+vision:
+  prompts: ["tin can", "cardboard box"]
+  n_points: [200, 300]
+  fp:
+    objects: [tin, tray]
