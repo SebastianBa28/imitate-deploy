@@ -176,6 +176,7 @@ class PointTrackPolicy(Policy):
         self.grasp_ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
         gp = pc.get("grasp") or {}
         self.g_on, self.g_off = float(gp.get("close_above", 0.6)), float(gp.get("open_below", 0.4))
+        self.g_off_conf = self.g_off
         if not 0.0 <= self.g_off <= self.g_on <= 1.0:
             raise ValueError(f"policy.grasp: need 0 <= open_below ({self.g_off}) <= close_above ({self.g_on}) <= 1")
         self.g_close_s, self.g_open_s = float(gp.get("close_s", 1.0)), float(gp.get("open_s", 1.0))
@@ -344,7 +345,9 @@ class PointTrackPolicy(Policy):
         self.ticks, self.last_chunk = 0, None
 
     # --- live tuning (policy_node "set {json}", the GUI's Policy card) ---
-    TUNABLE = ("window_s", "k", "lookahead_s", "replan_every", "time_scale")
+    # + the VLM coach's skill edits (deploy/coach): the grasp threshold and the pre-grasp palm offset's y / z (m)
+    TUNABLE = ("window_s", "k", "lookahead_s", "replan_every", "time_scale", "close_above", "pre_offset_y",
+               "pre_offset_z")
 
     def replan_ticks(self):
         """replan_every counts plan steps: that many training-data steps played, i.e. replan_every * time_scale ticks."""
@@ -353,7 +356,9 @@ class PointTrackPolicy(Policy):
     def params(self):
         """The ensemble settings in use (policy_node reports them in /policy/state)."""
         return {"window_s": self.ensembler.window_s, "k": self.ensembler.k, "lookahead_s": self.lookahead,
-                "replan_every": self.replan_every, "time_scale": self.time_scale}
+                "replan_every": self.replan_every, "time_scale": self.time_scale,
+                "close_above": self.g_on, "pre_offset_y": float(self.pre_offset[1]),
+                "pre_offset_z": float(self.pre_offset[2])}
 
     def set_params(self, d):
         """Change ensemble settings while running; checks every value before applying any. -> params()."""
@@ -372,10 +377,19 @@ class PointTrackPolicy(Policy):
             raise ValueError(f"lookahead_s must be in [0, {horizon:g}] s (the chunk's length)")
         if new["replan_every"] != int(new["replan_every"]) or not 1 <= new["replan_every"] <= self.t_out:
             raise ValueError(f"replan_every must be a whole number of plan steps in [1, {self.t_out}]")
+        if not self.pre_from < new["close_above"] <= 1.0:
+            raise ValueError(f"close_above must be in (pre_offset.from_p = {self.pre_from}, 1]")
+        for key in ("pre_offset_y", "pre_offset_z"):
+            if not -0.05 <= new[key] <= 0.05:
+                raise ValueError(f"{key} must be in [-0.05, 0.05] m")
         for e in (self.ensembler, self.grasp_ensembler, self.done_ensembler):
             e.window_s, e.k = new["window_s"], new["k"]
         self.lookahead, self.replan_every = new["lookahead_s"], int(new["replan_every"])
         self.time_scale = new["time_scale"]
+        # hysteresis kept valid: open_below = the configured one, at most close_above - 0.1
+        self.g_on = new["close_above"]
+        self.g_off = max(0.0, min(self.g_off_conf, self.g_on - 0.1))
+        self.pre_offset[1], self.pre_offset[2] = new["pre_offset_y"], new["pre_offset_z"]
         return self.params()
 
     def act(self, obs):

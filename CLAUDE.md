@@ -233,6 +233,19 @@ nodes). No linter, formatter or tests are configured.
   recorded scene, `--sweep` over the ensemble settings; no ROS). `PointTrackPolicy.debug` carries `palm_now`,
   `target_center`, `obj_centers`, `grasp_plan` for them.
 
+- **VLM coach** (2026-12-13, Task X optional AI extension; `deploy/coach/` ROS-free + GUI card
+  `views/coach.py:CoachDock`, config `config/vlm_coach.yaml`, `$IMITATE_VLM_COACH` overrides): between attempts a
+  pretrained VLM sees annotated frames of a failed run (cube/tray points, palm triangle, fingertips, base +y/+z arrows
+  from the cube centre, zoomed crops up to the grasp onset) and picks ONE bounded edit or abstains; `edits.validate`
+  checks it (schema, grounding = cited frame numbers, whitelist, whole steps <= max_steps, limits, not already run),
+  then the card sends it as `set {json}`. Edits = new `PointTrackPolicy` live parameters: `close_above` (open_below
+  follows, <= close_above - 0.1), `pre_offset_y|z` (= `policy.grasp.pre_offset.offset_m[1|2]`). Baseline method
+  `fixed` = `baseline_order`, same edits and budget (1 run + 2 proposals; an invalid one uses a slot). Values reach
+  the model relative to the case start (no perturbation leak). Logs `runs/vlm/<case>/<method>/` (gitignored).
+  Offline: `python tools/vlm_offline.py --synthetic --provider fake` or `--frames runs/vlm/<case>/vlm/attempt_1`.
+  Checked offline only (synthetic frames, fake provider, offscreen card with stubbed ROS); not on the robot, no real
+  model call yet.
+
 ## ROS networking (hard-won, keep)
 
 - **Franka controller**: multipanda_ros2 in Docker (`multipanda-container`) on the NUC `172.16.0.254`, ROS 2

@@ -49,6 +49,7 @@ CARDS = {
     "deploy.station.views.robot3d:Robot3DDock": (1, 1, 1, 1),     # arm | hand under the cameras, own height
     "deploy.station.views.hand:HandDock": (1, 2, 1, 1),
     "deploy.station.views.live:LiveValuesDock": (2, 1, 1, 2),     # under arm | hand: takes the health card's extra
+    "deploy.station.views.coach:CoachDock": (3, 0, 1, 3),         # VLM coach (config/vlm_coach.yaml), full width
 }
 
 

@@ -1,0 +1,64 @@
+# VLM coach (Task X optional AI extension, brief slides 8-9): deploy/coach + the GUI card "VLM coach".
+# Freeze this file (and the prompt in deploy/coach/vlm.py) before the recovery experiment; session.json copies it.
+runs_dir: runs/vlm                    # relative to packages/deploy/ (gitignored? add it)
+
+task: >-
+  Pick up the small cube from the table with the robot hand and put it inside the tray. A good grasp: the palm
+  centre right above the cube centre, the fingers wrapping the cube, then lift, carry, open the hand over the tray.
+
+# Edits = PointTrackPolicy live parameters (policy_node "set {json}"). Values in SI units; scale/unit = how the
+# model reads them. lo/hi are absolute limits; max_steps = the largest |steps| in one edit.
+edits:
+  pre_offset_y:
+    step: 0.005                       # 0.5 cm
+    lo: -0.03
+    hi: 0.03
+    max_steps: 4                      # at most 2 cm in one edit
+    scale: 100
+    unit: " cm"
+    meaning: >-
+      Shifts the palm along base y just before and during the grasp (fades in as the grasp approaches). Positive =
+      toward the tip of the magenta +y arrow. If the palm centre stops on the +y side of the cube, use negative steps.
+  pre_offset_z:
+    step: 0.003                       # 3 mm
+    lo: -0.015
+    hi: 0.015
+    max_steps: 3
+    scale: 1000
+    unit: " mm"
+    meaning: >-
+      Shifts the palm along base z (up) just before and during the grasp. Positive = higher. Fingers closing above
+      the cube or on its top: negative; fingers or palm hitting the table: positive.
+  close_above:
+    step: 0.1
+    lo: 0.3
+    hi: 0.7
+    max_steps: 2
+    meaning: >-
+      Grasp threshold: the hand starts closing when the policy's grasp probability reaches it. Lower = closes
+      earlier / more readily. Use negative steps when the hand reaches the cube but never closes.
+
+enabled: [pre_offset_y]              # start with one parameter; later [pre_offset_y, pre_offset_z, close_above]
+
+budget: 2                             # corrections per case after the initial run (brief: at most 2)
+decision_timeout_s: 30                # per decision (brief); a timeout uses the slot
+max_frames: 6                         # frames per decision (start, grasp onset, end and evenly spaced ones)
+max_crops: 3                          # zoomed crops around the cube, on the frames up to the grasp onset
+capture:
+  camera: null                        # null = the first colour camera in cameras.use
+  auto_s: 1.0                         # auto-capture period while Running
+reference_dir: null                   # e.g. runs/vlm/reference: frames of one successful nominal run (frozen)
+max_reference: 3
+
+vlm:
+  provider: anthropic                 # anthropic | openai | fake (offline plumbing test)
+  model: claude-sonnet-5-5            # any image-capable model of the provider
+  max_tokens: 1500
+  temperature: 0.0
+  max_side: 1024                      # full frames are downscaled to this before sending
+
+# Baseline (method "fixed"): the same edits and budget, chosen blindly in this predeclared order (one per slot).
+# Fix it before running any case. With only pre_offset_y: try +1 cm, then -1 cm from the start value.
+baseline_order:
+  - {param: pre_offset_y, steps: 2}
+  - {param: pre_offset_y, steps: -4}
