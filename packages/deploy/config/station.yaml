@@ -52,7 +52,7 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
   # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
   mxid: {oak: "1844301041F9AC0F00", oak_1: "19443010914B9A2E00"}
-  use: [oak, oak_1  ]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
+  use: [oak_1]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
   label: {oak: Back, oak_1: Side}   # names the dashboard shows
   # fixed focus per camera: {name: {position: 0..255, focal_scale: S}}; missing = the factory position (oak 122,
   # oak_1 130) and its factory K. Both numbers come from tools/focus_probe.py (debug branch) (focal_scale = the focal length at
@@ -73,7 +73,7 @@ vision:                             # object tracker (GPU)
   backend: foundationpose           # foundationpose: deploy/nodes/fp_tracker_node.py (pixi `pose` env: real-fp)
                                     # cotracker: deploy/nodes/tracker_node.py (pixi `station` env: real-vision)
   device: cuda
-  cameras: [oak, oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
+  cameras: [oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
   prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
   n_points: [200, 300]              # slots per object, as in the dataset (2026-12-08: 200 cube + 300 tray = 500)
   segment:
@@ -93,6 +93,7 @@ vision:                             # object tracker (GPU)
     agree_mm: 15.0                  # two good cameras agreeing within these are averaged (else the best wins)
     agree_deg: 10.0
     drop_weak: false                # true: publish NaN for an object whose best fit is below fit_min
+    switch_margin: 0.15             # when one camera wins: another takes over only with a fit this much higher
   tracker:                          # CoTracker (backend: cotracker)
     hub_dir: ~/.cache/torch/hub/facebookresearch_co-tracker_main   # local CoTracker code + scaled_online.pth
     fps: 10                         # frames tracked per camera per second (the training data: 10)
