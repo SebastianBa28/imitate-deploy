@@ -18,9 +18,15 @@ policy:
     max_yaw_deg: 60.0               # ... if it is within this of the preference (at least 45: there is always one)
     min_approach_deg: 60.0          # the demonstrated approach is made at least this steep (90 = straight down)
     # arm
-    speed_m_s: 0.15                 # peak speed (half this and slow_m_s for first tests)
-    slow_m_s: 0.07                  # descend, lower, place
-    speed_deg_s: 30.0
+    # Speeds (2026-12-13; before: 0.15 m/s, 30 deg/s, aim and place at slow_m_s, transport / place corrected to
+    # precise_tol_m, verify 3 s). The grasp's accuracy is kept: descend and the close as they were, aim still
+    # corrected to precise_tol_m before descending (only its way there faster).
+    speed_m_s: 0.22                 # peak speed of the free moves (rise, above, lift, transport, retreat)
+    slow_m_s: 0.07                  # put_down; close to the object
+    descend_m_s: 0.10               # the last 4.5 cm onto the object, then corrected to precise_tol_m (null: slow_m_s)
+    aim_m_s: 0.12                   # to the aim point 4.5 cm before the object (null: slow_m_s)
+    place_m_s: 0.12                 # lowering into the tray / bowl (null: slow_m_s)
+    speed_deg_s: 45.0
     carry_clear_m: 0.03             # hand and cube above the box rim while travelling
     place_clear_m: 0.02             # hand above the tray's rim (or its floor) when letting go ...
     place_floor_m: 0.01             # the cube is let go at least this far above the tray's floor
@@ -36,10 +42,12 @@ policy:
     reach_tol_deg: 20.0
     precise_tol_m: 0.005            # ... a precise one when the grasp point is this close
     precise_tol_deg: 3.0
-    settled_s: 0.5                  # corrected only once the arm has settled: moved less than settled_mm /
-    settled_mm: 1.5                 # settled_deg over settled_s ...
-    settled_deg: 0.3
-    correct_every_s: 1.0            # ... at most this often ...
+    place_tol_m: 0.012              # transport / place: corrected only to this (cube 57 mm, tray 295 x 195, bowl 200 mm)
+    place_tol_deg: 6.0
+    settled_s: 0.3                  # corrected only once the arm has settled: moved less than settled_mm /
+    settled_mm: 1.0                 # settled_deg over settled_s ...
+    settled_deg: 0.2
+    correct_every_s: 0.6            # ... at most this often ...
     correct_gain: 0.8               # ... by this share of the remaining error at the grasp point ...
     max_correction_m: 0.07          # ... in all at most this much
     max_correction_deg: 15.0
@@ -76,8 +84,11 @@ policy:
     time_limit_s: 90.0              # a trial's limit: no retry unless this much is left:
     retry_needs_s: 35.0             # ... from the check to verify, retry from where the hand is (estimate)
     redetect_needs_s: 50.0          # ... same, registering the objects again first
-    verify_s: 3.0                   # at the end: is the cube still in the tray after this?
+    verify_s: 1.0                   # at the end: is the cube still in the tray after this?
     detect_min_s: 2.0               # object poses older than this after asking the tracker for new ones are ignored
+    reuse_registration_s: 120.0     # Start within this of a Track objects (made since the last run) skips registering again (null: never)
+    home_tol_m: 0.04                # Start needs the arm this close to arm.home (after Home it settles up to
+    home_tol_deg: 15.0              # 8 mm / 10 deg off, like every pose: 10 deg refused it, 2026-12-13)
     detect_timeout_s: 30.0          # segmentation + registration of both objects
     runs_file: .cache/scripted_runs.jsonl   # one line per run; null = off
 vision:

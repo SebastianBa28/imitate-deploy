@@ -74,12 +74,20 @@ def average_poses(poses, weights):
     return out
 
 
-def fuse(P_base, fit, fit_min, agree_mm, agree_deg):
-    """P_base, fit: {camera: 4x4 object pose in the base frame / fit 0..1}.
-    -> (fused 4x4, cameras used, state: 'fused' | 'single' | 'best' | 'weak')."""
+def fuse(P_base, fit, fit_min, agree_mm, agree_deg, prev=(), switch_margin=0.0):
+    """P_base, fit: {camera: 4x4 object pose in the base frame / fit 0..1}; prev: the cameras used last time.
+    -> (fused 4x4, cameras used, state: 'fused' | 'single' | 'best' | 'weak').
+    When one camera wins (no two good ones agree), the last one used keeps winning unless another's fit is
+    switch_margin higher: with cameras that disagree (calibration) and fits that flicker (the shiny bowl, both below
+    fit_min), the pose jumped 2-6 cm between them every few frames (2026-12-13)."""
     cams = sorted(P_base, key=lambda c: -fit[c])
+    if len(prev) == 1 and prev[0] in fit and fit[cams[0]] - fit[prev[0]] < switch_margin:
+        cams.remove(prev[0])
+        cams.insert(0, prev[0])
     best = cams[0]
     good = [c for c in cams if fit[c] >= fit_min]
+    if good and best not in good:                          # the sticky one fell below fit_min: the best good one
+        best = good[0]
     if not good:
         return P_base[best], [best], "weak"
     agree = [c for c in good if all(a <= b for a, b in zip(pose_diff(P_base[c], P_base[best]), (agree_mm, agree_deg)))]
@@ -128,7 +136,8 @@ def canonical_pose(P_base, syms, prev=None, up_tol=0.05):
 # --- tracker ---------------------------------------------------------------------------------------------------
 class FoundationPoseTracker:
     def __init__(self, cams, segmenter, prompts, objects, n_points, mesh_dir="config/meshes", reg_iter=5, track_iter=2,
-                 fit_tol_m=0.015, fit_min=0.5, agree_mm=15.0, agree_deg=10.0, drop_weak=False, debug_dir=None, log=print):
+                 fit_tol_m=0.015, fit_min=0.5, agree_mm=15.0, agree_deg=10.0, drop_weak=False, debug_dir=None, log=print,
+                 switch_margin=0.15):
         import torch
 
         self.torch = torch
@@ -141,6 +150,7 @@ class FoundationPoseTracker:
         self.reg_iter, self.track_iter = int(reg_iter), int(track_iter)
         self.fit_tol, self.fit_min, self.agree_mm, self.agree_deg = float(fit_tol_m), float(fit_min), agree_mm, agree_deg
         self.drop_weak = bool(drop_weak)
+        self.switch_margin = float(switch_margin)
         self.K = {c: np.asarray(m.K, np.float64) for c, m in cams.items()}
         self.T_base_cam = {c: np.asarray(m.T_base_cam, np.float64) for c, m in cams.items()}
         self.T_cam_base = {c: np.linalg.inv(T) for c, T in self.T_base_cam.items()}
@@ -199,7 +209,7 @@ class FoundationPoseTracker:
     def stop(self):
         self.pose = {}           # object index -> fused 4x4 mesh pose, base frame
         self.last = {}           # (camera, object index) -> FoundationPose pose_last (torch 4x4, centred mesh, camera)
-        self.fit, self.state, self.used, self.diff = {}, {}, {}, {}
+        self.fit, self.fit_s, self.state, self.used, self.diff = {}, {}, {}, {}, {}
         self.t = None
 
     def _seg_on(self, device):
@@ -301,8 +311,12 @@ class FoundationPoseTracker:
             compute[c] = time.perf_counter() - t0
             self.t = t if self.t is None else max(self.t, t)
         for k in self.pose:
-            fits = {c: self.fit[(c, k)] for c in P_base[k]}
-            self.pose[k], self.used[k], self.state[k] = fuse(P_base[k], fits, self.fit_min, self.agree_mm, self.agree_deg)
+            for c in P_base[k]:                                   # smoothed for the choice: fits flicker
+                old = self.fit_s.get((c, k))
+                self.fit_s[(c, k)] = self.fit[(c, k)] if old is None else old + 0.3 * (self.fit[(c, k)] - old)
+            fits = {c: self.fit_s[(c, k)] for c in P_base[k]}
+            self.pose[k], self.used[k], self.state[k] = fuse(P_base[k], fits, self.fit_min, self.agree_mm, self.agree_deg,
+                                                                prev=self.used.get(k, ()), switch_margin=self.switch_margin)
             if len(P_base[k]) > 1:
                 a, b = list(P_base[k])[:2]
                 self.diff[k] = pose_diff(P_base[k][a], P_base[k][b])

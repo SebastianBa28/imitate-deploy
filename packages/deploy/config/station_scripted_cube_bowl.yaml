@@ -6,6 +6,7 @@ policy:
   scripted:
     skill_file: config/skill_aria_cube_bowl.yaml
     runs_file: .cache/scripted_runs_cube_bowl.jsonl
+    steady_tray_mm: 40.0            # the bowl alone: its pose jitters 1-35 mm a frame (fit 0.1-0.4, 2026-12-13); median used
 vision:
   prompts: ["rubiks cube", "metal bowl"]
   n_points: [200, 300]

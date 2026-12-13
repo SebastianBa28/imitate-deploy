@@ -171,10 +171,11 @@ class Move:
     rotation error become centimetres. `offset` carries a previous move's correction over (the arm's error barely
     changes over a few cm)."""
 
-    def __init__(self, t, start, goal, speed, speed_deg, X=None, offset=None):
+    def __init__(self, t, start, goal, speed, speed_deg, X=None, offset=None, at_tool=False):
         self.t0, self.start, self.goal = t, start, goal
-        self.T = 1.875 * max(np.linalg.norm(goal[0] - start[0]) / speed, rot_deg(start[1], goal[1]) / speed_deg, 0.1)
         self.X = np.eye(4) if X is None else X
+        a, b = (self.tool(*start)[:3, 3], self.tool(*goal)[:3, 3]) if at_tool else (start[0], goal[0])
+        self.T = 1.875 * max(np.linalg.norm(b - a) / speed, rot_deg(start[1], goal[1]) / speed_deg, 0.1)
         self.Xi = np.linalg.inv(self.X)
         self.off_p, self.off_R = (np.zeros(3), np.eye(3)) if offset is None else (offset[0].copy(), offset[1].copy())
         self.t_corr, self.n_corr = t + self.T, 0
@@ -242,6 +243,9 @@ class ScriptedPickPolicy(Policy):
         self.ws = np.array([ws["x"], ws["y"], ws["z"]], dtype=np.float64)
         self.method = s["method"]
         self.task = s.get("task", "place")
+        # speed_at: tool = speed_m_s is the grasp point's (the point moved straight); flange (default) = the flange's.
+        # They differ on big turns: the pour tilts the can 113 deg with the flange ~19 cm off, and moves it 46 cm
+        self.at_tool = s.get("speed_at", "flange") == "tool"
         if self.task not in ("place", "pour"):
             raise ValueError(f"policy.scripted.task must be place or pour, not {self.task!r}")
         if self.task == "pour":
@@ -322,7 +326,7 @@ class ScriptedPickPolicy(Policy):
             raise RuntimeError("needs the arm")
         if self.home is not None and not self.previewing:
             d, a = np.linalg.norm(obs.arm_pos - self.home[0]), rot_deg(obs.arm_quat, self.home[1])
-            if d > 0.03 or a > 10:
+            if d > self.s.get("home_tol_m", 0.03) or a > self.s.get("home_tol_deg", 10.0):
                 raise RuntimeError(f"the arm is {1e3 * d:.0f} mm / {a:.0f} deg from its start pose: press Home first")
         self.finished, self.retries, self.in_place, self.misses, self.aims, self.hist = False, 0, False, [], [], []
         self.choice = None                   # pour: the grasp / pour turn chosen (a retry tries it first)
@@ -331,6 +335,7 @@ class ScriptedPickPolicy(Policy):
         T = np.eye(4)
         T[:3, 3] = self.obj_in_palm
         self.X = self.robot.flange_to_palm(obs.hand_q[self.robot.wrist_index]) @ T     # flange -> grasp point
+        last_active = getattr(self, "t_now", None)          # the previous run's last tick (None: the first run)
         self.t_run = self.t_now = obs.t
         self.cube = self.box = self.plan = None
         self.start_pose = self.cmd = (obs.arm_pos.copy(), quat_normalize(obs.arm_quat))
@@ -341,7 +346,15 @@ class ScriptedPickPolicy(Policy):
             self.way["aim"] = (g[0] + [0.0, 0.0, self.s["aim_back_m"]], g[1])
             self._go(obs)
         else:
-            self._enter("detect", obs)
+            # A registration made since the previous run (Track objects pressed after setting the scene up) and
+            # recent: used as it is. Not one from a run: the hand drags the tracked object 1-3 cm while covering it.
+            r, reuse = obs.tracker_registered_t, self.s.get("reuse_registration_s")
+            if (reuse and r is not None and obs.t - r < reuse
+                    and (last_active is None or r > last_active)):
+                self._enter("detect", obs, note=f"detect (registered {obs.t - r:.0f} s ago: used as it is)")
+                self.tracker_command, self.fresh_after = None, r
+            else:
+                self._enter("detect", obs)
 
     def ended(self, why):
         """policy_node: the run was stopped from outside (Stop, or a fault that isn't ours)."""
@@ -362,9 +375,9 @@ class ScriptedPickPolicy(Policy):
                 self._fail(f"{phase}: the arm would leave arm.workspace by {1e3 * np.linalg.norm(out):.0f} mm")
             speed, speed_deg = speed or self.s["speed_m_s"], speed_deg or self.s["speed_deg_s"]
             if phase in KEEP_OFFSET and prev is not None:
-                self.move = Move(obs.t, prev.goal, goal, speed, speed_deg, self.X, (prev.off_p, prev.off_R))
+                self.move = Move(obs.t, prev.goal, goal, speed, speed_deg, self.X, (prev.off_p, prev.off_R), self.at_tool)
             else:
-                self.move = Move(obs.t, self.cmd, goal, speed, speed_deg, self.X)
+                self.move = Move(obs.t, self.cmd, goal, speed, speed_deg, self.X, at_tool=self.at_tool)
         if phase == "detect":
             self.seen, self.tracker_command, self.fresh_after = [], "init", obs.t + self.s["detect_min_s"]
         elif phase == "relocate":            # the running tracker's poses, from now on
@@ -410,14 +423,19 @@ class ScriptedPickPolicy(Policy):
         why = "the cube or the tray is not tracked"
         if len(recent) >= 5 and recent[-1][0] - self.seen[0][0] >= 0.9 * self.s["locate_s"]:
             C, B = np.array([x[1] for x in recent]), np.array([x[2] for x in recent])
-            spread = 1e3 * max(np.ptp(X[:, :3, 3] + X[:, :3, 2] * h, axis=0).max()     # at the centres: an axis
-                               for X, h in ((C, self.cube_half), (B, self.box_h / 2)))   # can wobble (a can's)
+            # at the centres (an axis can wobble: a can's); the tray / bowl against its own limit (steady_tray_mm:
+            # the shiny bowl's pose jitters 1-35 mm a frame at fit 0.1-0.4; its median is used)
+            spread_c, spread_b = (1e3 * np.ptp(X[:, :3, 3] + X[:, :3, 2] * h, axis=0).max()
+                                  for X, h in ((C, self.cube_half), (B, self.box_h / 2)))
+            lim_b = self.s.get("steady_tray_mm") or self.s["steady_mm"]
             cube, box = C[-1].copy(), B[-1].copy()
             cube[:3, 3], box[:3, 3] = np.median(C[:, :3, 3], 0), np.median(B[:, :3, 3], 0)
             tilt = np.degrees(np.arccos(np.clip([1.0 if self.round else cube[2, 2], box[2, 2]], -1, 1)))   # a can's axis: unreliable
             under = self._centre(cube)[2] - self.cube_half       # its underside (a can may be tracked upside down)
-            if spread > self.s["steady_mm"]:
-                why = f"the cube or the tray is moving ({spread:.0f} mm)"
+            if spread_c > self.s["steady_mm"]:
+                why = f"the cube is moving ({spread_c:.0f} mm)"
+            elif spread_b > lim_b:
+                why = f"the tray is moving ({spread_b:.0f} mm)"
             elif tilt.max() > self.s["max_tilt_deg"]:
                 why = f"cube or tray not standing flat (tilted {tilt.max():.0f} deg)"
             elif abs(under - box[2, 3]) > self.s["max_height_diff_m"]:
@@ -603,7 +621,7 @@ class ScriptedPickPolicy(Policy):
             self._planned(obs)
         elif ph == "hold":
             if t > self.hold_s:
-                self._enter("unpour", obs, self.way["pour_start"], s["slow_m_s"], speed_deg=self.pour["turn_deg_s"])
+                self._enter("unpour", obs, self.way["pour_start"], self.pour["speed_m_s"], speed_deg=self.pour["turn_deg_s"])
         elif ph in ("close", "reopen", "release"):
             T = s["close_s"] if ph == "close" else s["open_s"]
             a = min(1.0, t / T)
@@ -650,6 +668,8 @@ class ScriptedPickPolicy(Policy):
         else:                                                     # roughly there: at the flange
             dist, ang = float(np.linalg.norm(obs.arm_pos - m.goal[0])), rot_deg(obs.arm_quat, m.goal[1])
         tol_m, tol_deg = ((self.pour["reach_tol_m"], self.pour["reach_tol_deg"]) if tilt else
+                          (self.pour["to_pour_tol_m"], self.pour["to_pour_tol_deg"]) if self.phase == "to_pour" else
+                          (s["place_tol_m"], s["place_tol_deg"]) if self.phase in ("transport", "place") else
                           (s["precise_tol_m"], s["precise_tol_deg"]) if precise else (s["reach_tol_m"], s["reach_tol_deg"]))
         if tilt and t > m.T + s["step_timeout_s"]:
             # not worth stopping for: the can is tilted over the bowl, a stop would leave it so (the arm keeps its
@@ -697,9 +717,9 @@ class ScriptedPickPolicy(Policy):
         if ph == "rise":
             self._enter("above", obs, self.way["above"])
         elif ph == "above":
-            self._enter("aim", obs, self.way["aim"], s["slow_m_s"])
+            self._enter("aim", obs, self.way["aim"], s["aim_m_s"] or s["slow_m_s"])
         elif ph == "aim":
-            self._enter("descend", obs, self.way["grasp"], s["slow_m_s"])
+            self._enter("descend", obs, self.way["grasp"], s["descend_m_s"] or s["slow_m_s"])
         elif ph == "descend":
             self._grip("close", obs, "squeeze")
         elif ph == "lift":
@@ -708,7 +728,7 @@ class ScriptedPickPolicy(Policy):
             else:
                 self._enter("check", obs)
         elif ph == "to_pour":
-            self._enter("pour", obs, self.way["pour_peak"], s["slow_m_s"], speed_deg=self.pour["turn_deg_s"])
+            self._enter("pour", obs, self.way["pour_peak"], self.pour["speed_m_s"], speed_deg=self.pour["turn_deg_s"])
         elif ph == "pour":
             self._enter("hold", obs)
         elif ph == "unpour":
@@ -723,7 +743,7 @@ class ScriptedPickPolicy(Policy):
             else:
                 self._enter("detect", obs)
         elif ph == "transport":
-            self._enter("place", obs, self.way["place"], s["slow_m_s"])
+            self._enter("place", obs, self.way["place"], s["place_m_s"] or s["slow_m_s"])
         elif ph == "place":
             self._grip("release", obs, "open")
         elif ph == "retreat":

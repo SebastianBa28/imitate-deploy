@@ -67,7 +67,7 @@ class FPTrackerNode(Node):
             self.cams, segmenter, self.prompts, fc.get("objects", ["cube", "tray"]), vc["n_points"],
             fc.get("mesh_dir", "config/meshes"), fc.get("reg_iter", 5), fc.get("track_iter", 2),
             fc.get("fit_tol_m", 0.015), fc.get("fit_min", 0.5), fc.get("agree_mm", 15.0), fc.get("agree_deg", 10.0),
-            fc.get("drop_weak", False), log=self.get_logger().info)
+            fc.get("drop_weak", False), log=self.get_logger().info, switch_margin=fc.get("switch_margin", 0.15))
         self.get_logger().info(f"models loaded in {time.monotonic() - t0:.1f} s")
 
         self.lock = threading.Lock()
@@ -76,6 +76,8 @@ class FPTrackerNode(Node):
         self.n_pairs = {c: 0 for c in self.names}
         self.commands = queue.Queue()
         self.status, self.message, self.report = "idle", "send init to start tracking", None
+        self.registered_t = None     # ROS time of the last complete registration while it is being tracked (policy:
+                                     # a Start right after "Track objects" reuses it instead of registering again)
         self.last_good = {}
         self.tick = 0
 
@@ -189,6 +191,8 @@ class FPTrackerNode(Node):
         parts = [f"{o['prompt']} in {o['camera']} ({o['register_s']:.1f} s)" for o in report["objects"]]
         if report["missing"]:
             parts.append(f"NOT FOUND: {', '.join(report['missing'])}")
+        if not report["missing"]:
+            self.registered_t = self.get_clock().now().nanoseconds * 1e-9
         self.set_status("tracking", f"registered after {time.perf_counter() - t0:.1f} s: " + "; ".join(parts))
         return {c: t for c, (t, _, _) in fr.items()}
 
@@ -251,6 +255,8 @@ class FPTrackerNode(Node):
     # --- state ------------------------------------------------------------------------------
     def set_status(self, status, message):
         self.status, self.message = status, message
+        if status not in ("tracking", "lost"):
+            self.registered_t = None
         self.publish_state()
         if status == "lost" or "failed" in message:
             self.get_logger().warning(f"{status}: {message}")
@@ -259,7 +265,8 @@ class FPTrackerNode(Node):
 
     def publish_state(self):
         st = {"status": self.status, "message": self.message, "cameras": self.names, "prompts": self.prompts,
-              "objects": self.tracker.objects, "config": self.config, "backend": "foundationpose", "report": self.report}
+              "objects": self.tracker.objects, "config": self.config, "backend": "foundationpose", "report": self.report,
+              "registered_t": self.registered_t}
         self.state_pub.publish(String(data=json.dumps(st)))
 
     def stop(self):

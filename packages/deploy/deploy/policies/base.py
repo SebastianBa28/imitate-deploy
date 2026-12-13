@@ -18,6 +18,7 @@ class Observation:
     arm_pos: np.ndarray | None     # (3,) m in ARM_FRAME, None if the arm is not used
     arm_quat: np.ndarray | None    # (4,) x, y, z, w
     objects: ObjectPoints | None = None          # from tracker_node, only if Policy.needs_object_points
+    tracker_registered_t: float | None = None    # ROS time of the tracker's last registration, while tracking (FP)
 
 
 @dataclass

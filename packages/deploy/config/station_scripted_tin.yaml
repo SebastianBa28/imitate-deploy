@@ -9,6 +9,7 @@ policy:
     skill_file: config/skill_aria_tin.yaml
     runs_file: .cache/scripted_runs_tin.jsonl   # apart from the cube's trials
     steady_mm: 15.0                 # the shiny bowl and tin jitter 5-10 mm while still (bowl fit ~0.2, 2026-12-12)
+    steady_tray_mm: 40.0            # the bowl alone: its pose jitters 1-35 mm a frame (fit 0.1-0.4, 2026-12-13); median used
     hand_file: config/scripted_grasp_tin.yaml   # the grasp lower on the can, toward the thumb
     aim_back_m: 0.08                # with that grasp the open fingertips hung level with the lid at 0.045 and the
                                     # aim corrections (2-3 cm) pushed the tin away; at 0.08 they are ~19 mm above it

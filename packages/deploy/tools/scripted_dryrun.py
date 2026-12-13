@@ -56,21 +56,26 @@ def settle(pos, quat, cmd_pos, cmd_quat):
     return pos + 0.3 * (tgt_p - pos), slerp(quat, tgt_q, 0.3)
 
 
-def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0):
-    """bias: how far above (below: < 0) its real place the tracker sees the cube (m). -> (outcome, list of (phase, commanded flange T), cube pose at the end)."""
+def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0, registered_s=None):
+    """bias: how far above (below: < 0) its real place the tracker sees the cube (m); registered_s: the tracker
+    registered the scene this long before Start ("Track objects"). -> (outcome, list of (phase, commanded flange T),
+    cube pose at the end)."""
     home = np.asarray(CONF["arm"]["home"], dtype=float)
     pos, quat, q = home[:3].copy(), home[3:].copy(), hand.NEUTRAL_RAD.copy()
     cube, dt, held, misses = cube.copy(), 1.0 / CONF["policy"]["hz"], None, 0
     ids = np.concatenate([np.full(len(m), k) for k, m in enumerate(policy.mesh)])
     path, t = [], 100.0
     t_start, ready = t, None             # ready: when the fake tracker has found the objects again
+    reg_t = None
+    if registered_s is not None:
+        ready, reg_t = t - registered_s, t - registered_s
     inits, dragged_at = [], 0.0
 
     def observe():
         xyz = np.concatenate([m @ T[:3, :3].T + T[:3, 3] for m, T in zip(policy.mesh, (cube, box))])
         xyz[ids == 0, 2] += bias
         if ready is None or t < ready:
-            return Observation(t=t, hand_q=q.copy(), arm_pos=pos.copy(), arm_quat=quat.copy(),
+            return Observation(t=t, hand_q=q.copy(), arm_pos=pos.copy(), arm_quat=quat.copy(), tracker_registered_t=reg_t,
                                objects=ObjectPoints(xyz=xyz + 0.1, obj_id=ids, t=min(t, t_start)))   # the old scene's
         if fail == "miss, dragged" and misses and not (ready and ready > dragged_at):
             xyz[ids == 0, 0] += 0.03                       # the tracker stays where the hand dragged it, until init
@@ -78,7 +83,7 @@ def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0)
             xyz[:] = np.nan
         elif fail == "moving":
             xyz[ids == 0] += [0.03 * (t - t_start), 0, 0]
-        return Observation(t=t, hand_q=q.copy(), arm_pos=pos.copy(), arm_quat=quat.copy(),
+        return Observation(t=t, hand_q=q.copy(), arm_pos=pos.copy(), arm_quat=quat.copy(), tracker_registered_t=reg_t,
                            objects=ObjectPoints(xyz=xyz, obj_id=ids, t=t))
 
     policy.previewing = preview
@@ -88,7 +93,7 @@ def simulate(policy, cube, box, fail=None, preview=False, max_s=180.0, bias=0.0)
             ph = policy.phase
             act = policy.act(observe())
             if policy.tracker_command:
-                policy.tracker_command, ready = None, t + 8.0
+                policy.tracker_command, ready, reg_t = None, t + 8.0, None
                 inits.append(t)
             path.append((ph, pose_to_matrix(act.arm_pos, act.arm_quat)))
             if not preview:
@@ -238,11 +243,19 @@ def main():
     for fail, want in (("miss once", "done: cube in the tray"), ("miss, dragged", "done: cube in the tray"),
                        ("always miss", "stopped: check: the cube stayed on the table"),
                        ("stuck", "stopped: descend: the hand stopped"), ("lost", "stopped: detect: the cube or the tray is not tracked"),
-                       ("moving", "stopped: locate: the cube or the tray is moving")):
+                       ("moving", "stopped: locate: the cube is moving")):
         p = ScriptedPickPolicy(None, CONF)
         out, path, _ = run(fail=fail)
         T = len(path) / CONF["policy"]["hz"]
         check(fail, out.startswith(want) and T <= 90, f"{out} ({T:.0f} s)")
+    if CONF["policy"]["scripted"].get("reuse_registration_s"):
+        p = ScriptedPickPolicy(None, CONF)
+        out, path, _ = run(registered_s=5.0)
+        n = sum(ph == "detect" for ph, _ in path) / CONF["policy"]["hz"]
+        out2, path2, _ = run(registered_s=5.0)          # the next run: that registration is from before the last
+        n2 = sum(ph == "detect" for ph, _ in path2) / CONF["policy"]["hz"]
+        check("Track objects, then Start", out.startswith("done") and n < 1.0 and n2 > 5.0,
+              f"{out}, detect {n:.1f} s; the next run registers again: detect {n2:.1f} s")
     p = ScriptedPickPolicy(None, CONF)
     out, path, _ = run(preview=True)
     check("preview", out == "done: preview", out)

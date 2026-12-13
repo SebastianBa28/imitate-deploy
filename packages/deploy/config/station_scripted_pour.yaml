@@ -14,6 +14,14 @@ policy:
     # fingers curled round the can (middle segments + tips on it, knuckle segments 4-7 cm off), `open` = the tin's
     # straight fingers (clears the can by >= 22 mm on the way in). Robot 2026-12-13: held the can once, poorly.
     hand_file: config/scripted_grasp_redbull.yaml
+    # Speed (2026-12-13; the cube's are 0.15 m/s, 30 deg/s, verify 3 s): the free moves faster, aim / descend /
+    # put_down at slow_m_s (0.07) and the close (close_s) as they were, for the grasp's accuracy
+    speed_at: tool                  # speed_m_s is the can's (the grasp point's): the pour turns the flange round it
+    speed_m_s: 0.22
+    speed_deg_s: 45.0
+    aim_m_s: null                   # the can's approach as tested (slow_m_s)
+    descend_m_s: null               # ... and its descent
+    verify_s: 1.5
     steady_mm: 20.0                 # the shiny can and bowl: 15 stopped `locate` twice (15, 17 mm; 2026-12-13)
     close_s: 2.0                    # slower than the cube's 1 s: at 1 s the fingers pushed the can before holding it
     # close_stages (thumb [0, 0.4], fingers [0.4, 1]) was tried on 2026-12-13: the closing thumb pushed the can out.
@@ -25,17 +33,20 @@ policy:
                                     # 0.3: held the can and poured, the straight pinky looked odd
     squeeze_deg: 10.0               # 25 (the tin's) drove the tips round the can and turned it
     pour:
-      style: wrist                  # wrist: pour by rolling joint 7, the flange still (deploy/policies/pour.py);
+      style: wrist                  # wrist: the can tipped about joint 7's direction (deploy/policies/pour.py);
                                     # demo: the demonstrated pour as it is (the arm carries the hand round a circle,
                                     # the elbow swings across: the human rolls the forearm, joint 7 is 66 deg off that)
       reach_tol_m: 0.05             # pour / unpour arrive this close (flange; the arm settled 26 mm / 7 deg off the
       reach_tol_deg: 15.0           # peak on 2026-12-13); after step_timeout_s they carry on anyway, logged
-      turn_deg_s: 30.0              # peak rotation speed while tilting and back (the demo: ~100 deg in 1.4 s)
+      turn_deg_s: 50.0              # peak rotation speed while tilting and back (the demo: ~100 deg in 1.4 s)
+      speed_m_s: 0.15               # the can's peak speed while tilting and back (was slow_m_s 0.07 at the flange)
+      to_pour_tol_m: 0.015          # to_pour (precise) is done this close over the bowl (not precise_tol_m's 5 mm)
+      to_pour_tol_deg: 5.0
       hold_s: null                  # how long the can is held tilted; null = the demo's (0.9 s)
       approach_m: 0.12              # the approach starts this far from the can along the demonstrated direction
       min_approach_deg: 0.0         # the approach made at least this steep (the demo's is ~52 deg)
-      put_down_clear_m: 0.005
-      put_down_tol_m: 0.02        # put_down timed out this close (the can on the table stops the hand): release       # the can is let go this far above the table
+      put_down_clear_m: 0.005       # the can is let go this far above the table
+      put_down_tol_m: 0.02          # put_down timed out this close (the can on the table stops the hand): release
       can_clear_m: 0.01             # the carried can at least this far above the table (outside lift / put down)
       bowl_clear_m: 0.015           # hand and can at least this far from the bowl's outline (its radius and rim)
       min_margin_deg: 15.0          # every joint at least this far from its limit along the whole path (planned); the

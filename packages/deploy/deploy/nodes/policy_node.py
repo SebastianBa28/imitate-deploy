@@ -69,6 +69,7 @@ class PolicyNode(Node):
         self.t_hand = self.t_arm = None
         self.needs_objects = bool(getattr(self.policy, "needs_object_points", False))
         self.objects, self.t_objects = None, None
+        self.tracker_registered_t = None
         self.obj_stale = float((self.conf.get("vision") or {}).get("stale_s", 2.0))
         self.last_hand = self.last_arm = None
 
@@ -76,6 +77,7 @@ class PolicyNode(Node):
         self.create_subscription(PoseStamped, contract.ARM_POSE, self.on_arm, 10)
         if self.needs_objects:
             self.create_subscription(PointCloud2, contract.OBJECT_POINTS, self.on_objects, 5)
+            self.create_subscription(String, contract.TRACKER_STATE, self.on_tracker_state, LATCHED_QOS)
         self.create_subscription(String, contract.POLICY_COMMAND, self.on_command, 10)
         self.hand_cmd_pub = self.create_publisher(JointState, contract.HAND_COMMAND, 10)
         self.arm_cmd_pub = self.create_publisher(PoseStamped, contract.ARM_POSE_CMD, 10)
@@ -105,6 +107,12 @@ class PolicyNode(Node):
         xyz, obj_id = points_from_msg(msg)
         t = stamp_to_sec(msg.header.stamp)             # capture time of the newest camera frame used
         self.objects, self.t_objects = ObjectPoints(xyz=xyz, obj_id=obj_id, t=t), t
+
+    def on_tracker_state(self, msg):
+        try:
+            self.tracker_registered_t = json.loads(msg.data).get("registered_t")
+        except (ValueError, AttributeError):
+            self.tracker_registered_t = None
 
     def age(self, t):
         return None if t is None else self.now() - t
@@ -140,7 +148,7 @@ class PolicyNode(Node):
         return Observation(t=self.now(), hand_q=self.hand_q.copy(),
                            arm_pos=self.arm[0].copy() if self.uses_arm else None,
                            arm_quat=self.arm[1].copy() if self.uses_arm else None,
-                           objects=self.objects)
+                           objects=self.objects, tracker_registered_t=self.tracker_registered_t)
 
     # --- commands -------------------------------------------------------------------------
     def on_command(self, msg):
@@ -191,6 +199,7 @@ class PolicyNode(Node):
         self.policy, self.config, self.status = policy, path, "idle"
         self.obj_stale = float((self.conf.get("vision") or {}).get("stale_s", 2.0))
         self.objects = self.t_objects = None          # the old objects' points: not these
+        self.tracker_registered_t = None
         return True, ""
 
     def run_command(self, cmd):
