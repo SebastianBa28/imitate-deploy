@@ -60,8 +60,25 @@ at `aim`, clear of the cube; `descend` (and `place`, after `transport`) start wi
 other moves only need to get roughly there (reach_tol_*). Each run logs its corrections ("aims").
 In preview nothing moves, so each move counts as done when its profile ends and the grasp check passes.
 Each run adds a line to runs_file (JSON: method, outcome, duration, phase, retries, poses, plan); tools/trials.py.
+
+task: pour (policy.scripted.task, config/station_scripted_pour.yaml; deploy/policies/pour.py): the "cube" is a can,
+picked from the side, and the "tray" is a bowl; after `check`, instead of transport / place / release:
+  to_pour    to where the demonstration started tilting the can, beside the bowl (precise: corrected there)
+  pour       the tilt to the demonstrated peak (pour.turn_deg_s), the correction of to_pour kept
+  hold       pour.hold_s (null: the demonstration's)
+  unpour     back to the pour start
+  return     above where the can was picked (precise)
+  put_down   down to where it was picked (pour.put_down_clear_m above the table), the correction kept
+  release    fingers open
+  retreat    back out along the approach (not straight up: the fingers are around the can)
+  verify     is the can standing where it was picked? Then `finished`
+The plan (after `locate`) searches the grasp direction and the side of the bowl to pour from (pour.py, `variants`) for
+one the arm can follow, with IK, and logs which (plan.d_grasp / d_pour, the joint margin). Retries prefer the same.
+That takes seconds, so it runs in a thread (phase `plan`, arm and hand held): a tick that blocks makes policy_node
+see the hand and arm states as stale (0.2 s) and stop the run.
 """
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -70,6 +87,7 @@ import yaml
 
 from deploy import config as cfg
 from deploy.policies.base import Action, Policy
+from deploy.policies.pour import PourPlanner
 from kinematics import hand
 from kinematics.hand_points import RobotHand, _kabsch, orca_keypoints, transform_points
 from kinematics.orca_kinematics import FINGERS
@@ -77,10 +95,12 @@ from kinematics.transforms import matrix_to_quat, pose_to_matrix, quat_normalize
 
 # "lower" is no longer used (it came down on the cube with the fingers closed); kept so the phase numbers stay as logged
 PHASES = ("detect", "locate", "rise", "above", "descend", "close", "lift", "lower", "reopen", "back", "transport",
-          "place", "release", "retreat", "verify", "done", "check", "relocate", "aim")
+          "place", "release", "retreat", "verify", "done", "check", "relocate", "aim",
+          "to_pour", "pour", "hold", "unpour", "return", "put_down", "plan")
 WAYPOINTS = ("above", "grasp", "lift", "over", "place")
-PRECISE = ("aim", "descend", "transport", "place")        # moves corrected until the grasp point is there
-KEEP_OFFSET = ("descend", "place")                        # ... starting with the previous move's correction
+PRECISE = ("aim", "descend", "transport", "place",        # moves corrected until the grasp point is there
+           "to_pour", "return", "put_down")
+KEEP_OFFSET = ("descend", "place", "pour", "unpour", "put_down")   # ... starting with the previous move's correction
 FLEX = ("mcp", "pip", "dip")                              # joints that close a finger (positive = closing)
 
 
@@ -199,6 +219,15 @@ class ScriptedPickPolicy(Policy):
         wrist = np.deg2rad(pc["retarget"]["wrist_deg"])
         self.robot = RobotHand(conf["arm"]["T_flange_mount"], wrist_q=wrist)
         self.post, self.obj_in_palm = load_hand(cfg.resolve(s["hand_file"]), s["squeeze_deg"], wrist)
+        # close_share: {finger: share} how far that finger closes from `open` towards grasp / squeeze (default 1; 0 =
+        # stays open): a finger that would push the object rather than hold it (the can's pinky, 2026-12-13)
+        share = s.get("close_share") or {}
+        bad = [f for f in share if f not in FINGERS]
+        if bad:
+            raise ValueError(f"policy.scripted.close_share: {bad} are not fingers ({', '.join(FINGERS)})")
+        k = np.array([float(share.get(j.split("_")[0], 1.0)) for j in hand.JOINT_NAMES])
+        for name in ("grasp", "squeeze"):
+            self.post[name] = self.post["open"] + k * (self.post[name] - self.post["open"])
         mesh = cfg.resolve(vc["fp"]["mesh_dir"])
         names, counts = vc["fp"]["objects"], vc["n_points"]
         self.mesh = [np.load(mesh / f"{n}_points.npy").astype(np.float64) for n in names]
@@ -212,7 +241,24 @@ class ScriptedPickPolicy(Policy):
         ws = conf["arm"]["workspace"]
         self.ws = np.array([ws["x"], ws["y"], ws["z"]], dtype=np.float64)
         self.method = s["method"]
-        if self.method == "aria":
+        self.task = s.get("task", "place")
+        if self.task not in ("place", "pour"):
+            raise ValueError(f"policy.scripted.task must be place or pour, not {self.task!r}")
+        if self.task == "pour":
+            if self.method != "aria":
+                raise ValueError("task: pour needs method: aria (no fixed waypoints for it)")
+            k = self.skill = yaml.safe_load(cfg.resolve(s["skill_file"]).read_text())
+            if "pour" not in k:
+                raise ValueError(f"{s['skill_file']} is not a pour skill (tools/extract_skill.py --pour)")
+            self.round = True
+            pp = self.pour = s["pour"]
+            self.hold_s = float(k["pour"]["hold_s"] if pp["hold_s"] is None else pp["hold_s"])
+            self.q_home = np.deg2rad(pp["home_joints_deg"])
+            about = lambda q: (np.concatenate([self.robot.model.finger_points(f, q) for f in FINGERS]   # noqa: E731
+                                              + [orca_keypoints(q, self.robot.model)]) - self.obj_in_palm)
+            self.planner = PourPlanner(k, pp, s, self.ws, self.mesh[self.cube_i], self.mesh[self.box_i],
+                                       about(self.post["open"]), about(self.post["squeeze"]))
+        elif self.method == "aria":
             k = self.skill = yaml.safe_load(cfg.resolve(s["skill_file"]).read_text())
             self.tilt = np.deg2rad([k["grasp"]["pitch_deg"], k["grasp"]["roll_deg"]])
             self.yaw_to_face = np.deg2rad(k["grasp"]["yaw_to_face_deg"])
@@ -241,6 +287,15 @@ class ScriptedPickPolicy(Policy):
                            + [orca_keypoints(q, self.robot.model)]) for q in self.post.values()])
         self.runs_file = cfg.resolve(s["runs_file"]) if s.get("runs_file") else None
         self.previewing = False          # set by policy_node before reset
+        self.plan_in_thread = True       # pour: plan in a thread (False: in the tick, for offline runs)
+        # close_stages: {finger: [from, to]} share of close_s over which that finger's joints close (default [0, 1])
+        stages = s.get("close_stages") or {}
+        bad = [f for f in stages if f not in FINGERS]
+        if bad:
+            raise ValueError(f"policy.scripted.close_stages: {bad} are not fingers ({', '.join(FINGERS)})")
+        self.stage = np.array([stages.get(j.split("_")[0], [0.0, 1.0]) for j in hand.JOINT_NAMES], dtype=np.float64)
+        if np.any(self.stage[:, 1] <= self.stage[:, 0]) or np.any(self.stage < 0) or np.any(self.stage > 1):
+            raise ValueError(f"policy.scripted.close_stages: each [from, to] with 0 <= from < to <= 1, got {stages}")
         self.debug, self.note, self.finished, self.phase = {}, None, False, None
 
     # --- object poses -----------------------------------------------------------------------
@@ -270,6 +325,8 @@ class ScriptedPickPolicy(Policy):
             if d > 0.03 or a > 10:
                 raise RuntimeError(f"the arm is {1e3 * d:.0f} mm / {a:.0f} deg from its start pose: press Home first")
         self.finished, self.retries, self.in_place, self.misses, self.aims, self.hist = False, 0, False, [], [], []
+        self.choice = None                   # pour: the grasp / pour turn chosen (a retry tries it first)
+        self.planning = None                 # pour: (thread, result) while phase `plan` runs
         self.move = None
         T = np.eye(4)
         T[:3, 3] = self.obj_in_palm
@@ -292,7 +349,7 @@ class ScriptedPickPolicy(Policy):
             self._log("stopped", why)
             self.phase = None
 
-    def _enter(self, phase, obs, goal=None, speed=None, note=None):
+    def _enter(self, phase, obs, goal=None, speed=None, note=None, speed_deg=None):
         """Start a phase; with a goal (flange pos, quat) it is an arm move. KEEP_OFFSET moves start from the previous
         move's goal with its correction (continuous: the command doesn't jump)."""
         prev = self.move
@@ -303,11 +360,11 @@ class ScriptedPickPolicy(Policy):
             out = np.clip(goal[0], self.ws[:, 0], self.ws[:, 1]) - goal[0]
             if np.linalg.norm(out) > 1e-6:
                 self._fail(f"{phase}: the arm would leave arm.workspace by {1e3 * np.linalg.norm(out):.0f} mm")
-            speed = speed or self.s["speed_m_s"]
+            speed, speed_deg = speed or self.s["speed_m_s"], speed_deg or self.s["speed_deg_s"]
             if phase in KEEP_OFFSET and prev is not None:
-                self.move = Move(obs.t, prev.goal, goal, speed, self.s["speed_deg_s"], self.X, (prev.off_p, prev.off_R))
+                self.move = Move(obs.t, prev.goal, goal, speed, speed_deg, self.X, (prev.off_p, prev.off_R))
             else:
-                self.move = Move(obs.t, self.cmd, goal, speed, self.s["speed_deg_s"], self.X)
+                self.move = Move(obs.t, self.cmd, goal, speed, speed_deg, self.X)
         if phase == "detect":
             self.seen, self.tracker_command, self.fresh_after = [], "init", obs.t + self.s["detect_min_s"]
         elif phase == "relocate":            # the running tracker's poses, from now on
@@ -407,6 +464,8 @@ class ScriptedPickPolicy(Policy):
 
     def _plan(self, obs):
         """Put the skill on the cube and tray: choose the finger direction and tilt, then the waypoints."""
+        if self.task == "pour":
+            return self._plan_pour(obs)
         c = self._centre(self.cube)
         self.rim = self.box[2, 3] + self.box_h
         pref = np.deg2rad(self.s["finger_yaw_deg"])
@@ -426,6 +485,52 @@ class ScriptedPickPolicy(Policy):
                     return self._go(obs)
             problems.append(f"{np.degrees(yaw):.0f} deg: {why}")
         self._fail("no way to pick the cube here (" + "; ".join(problems) + ")")
+
+    def _plan_pour(self, obs):
+        """Put the pour on the can and the bowl: the first grasp / pour turn the arm can follow (pour.py)."""
+        c = self._centre(self.cube)
+        bowl = self.box[:3, 3].copy()
+        start = pose_to_matrix(*self.cmd)
+        prefer = None if self.choice is None else (self.choice["d_pour"], self.choice["d_grasp"], self.choice["turn"])
+        table, Xi, box = self.cube[2, 3], np.linalg.inv(self.X), {}
+
+        def work():
+            try:
+                box["out"] = self.planner.plan(c, bowl, table, Xi, start, self.planner.start_joints(start, self.q_home),
+                                               prefer)
+            except Exception as e:                     # noqa: BLE001: raised again in the policy's tick
+                box["err"] = e
+        th = threading.Thread(target=work, name="pour-plan", daemon=True)
+        self.planning = (th, box)
+        self._enter("plan", obs)
+        if self.plan_in_thread:
+            th.start()
+        else:                                          # offline runs (tools/pour_reach.py): no real time passes
+            work()
+            self._planned(obs)
+
+    def _planned(self, obs):
+        """Phase `plan`: when the thread is done, take its plan and go (or fail)."""
+        th, box = self.planning
+        if th.is_alive():
+            if obs.t - self.t_phase > self.pour["plan_timeout_s"]:
+                self._fail(f"no plan after {self.pour['plan_timeout_s']} s")
+            return
+        self.planning = None
+        if "err" in box:
+            raise box["err"]
+        choice, problems = box["out"]
+        if choice is None:
+            self._fail("no way to pour here (" + "; ".join(problems[:5])
+                       + (f"; {len(problems) - 5} more" if len(problems) > 5 else "") + ")")
+        self.choice = choice
+        self.way = {n: self._flange(R, np.asarray(p), obs) for n, (p, R) in choice["way"].items()}
+        self.plan = {"task": "pour", "style": self.planner.style, "d_pour": choice["d_pour"],
+                     "d_grasp": choice["d_grasp"], "turn": choice["turn"],
+                     "margin_deg": choice["margin_deg"], "tightest": choice["tightest"], "plan_s": choice["plan_s"],
+                     "not_used": problems[:8],
+                     "waypoints": {n: np.round(np.concatenate(w), 5).tolist() for n, w in self.way.items()}}
+        return self._go(obs)
 
     def _waypoints(self, P, c, R, yaw, gain, obs):
         """The waypoints for this finger direction and tilt (self.way, self.plan), or why there are none."""
@@ -494,15 +599,24 @@ class ScriptedPickPolicy(Policy):
         elif ph == "verify":
             if t > s["verify_s"]:
                 self._finish(obs)
+        elif ph == "plan":
+            self._planned(obs)
+        elif ph == "hold":
+            if t > self.hold_s:
+                self._enter("unpour", obs, self.way["pour_start"], s["slow_m_s"], speed_deg=self.pour["turn_deg_s"])
         elif ph in ("close", "reopen", "release"):
             T = s["close_s"] if ph == "close" else s["open_s"]
             a = min(1.0, t / T)
+            if ph == "close":                    # per finger (close_stages): e.g. the thumb first, as a backstop
+                a = np.clip((a - self.stage[:, 0]) / (self.stage[:, 1] - self.stage[:, 0]), 0.0, 1.0)
             self.hand_cmd = (1 - a) * self.hand_from + a * self.hand_to
             if t > T + s["settle_s"]:
                 if ph == "close":
                     self._enter("lift", obs, self.way["lift"])
                 elif ph == "reopen":
                     self._retry(obs)
+                elif self.task == "pour":                 # back out the way it came: the fingers are around the can
+                    self._enter("retreat", obs, self.way["retreat"])
                 else:
                     self._enter("retreat", obs, self._raised(self.cmd))
         elif ph != "done" and self._arrived(obs, t):
@@ -530,11 +644,20 @@ class ScriptedPickPolicy(Policy):
         if self.previewing:
             return True
         s, precise = self.s, self.phase in PRECISE
+        tilt = self.phase in ("pour", "unpour")                   # a big turn: the arm settles further off
         if precise:                                               # at the grasp point
             dist, ang = m.error(obs.arm_pos, obs.arm_quat)
         else:                                                     # roughly there: at the flange
             dist, ang = float(np.linalg.norm(obs.arm_pos - m.goal[0])), rot_deg(obs.arm_quat, m.goal[1])
-        if dist < s["precise_tol_m" if precise else "reach_tol_m"] and ang < s["precise_tol_deg" if precise else "reach_tol_deg"]:
+        tol_m, tol_deg = ((self.pour["reach_tol_m"], self.pour["reach_tol_deg"]) if tilt else
+                          (s["precise_tol_m"], s["precise_tol_deg"]) if precise else (s["reach_tol_m"], s["reach_tol_deg"]))
+        if tilt and t > m.T + s["step_timeout_s"]:
+            # not worth stopping for: the can is tilted over the bowl, a stop would leave it so (the arm keeps its
+            # last target). On to hold / return, logged.
+            self.aims.append({"phase": self.phase, "short_mm": round(1e3 * dist, 1), "short_deg": round(ang, 1)})
+            self.note = f"{self.phase} ({1e3 * dist:.0f} mm / {ang:.0f} deg short, carried on)"
+            return True
+        if dist < tol_m and ang < tol_deg:
             if precise:
                 self.aims.append({"phase": self.phase, "corrections": m.n_corr, "s": round(t - m.T, 1),
                                   "err_mm": round(1e3 * dist, 1), "err_deg": round(ang, 1),
@@ -546,6 +669,11 @@ class ScriptedPickPolicy(Policy):
             m.correct(obs.t, obs.arm_pos, obs.arm_quat, s["correct_gain"], s["max_correction_m"],
                       np.deg2rad(s["max_correction_deg"]))
         if t > m.T + s["precise_timeout_s" if precise else "step_timeout_s"]:
+            if self.task == "pour" and self.phase == "put_down" and dist < self.pour["put_down_tol_m"]:
+                # the can stands on the table and stops the hand short of a target just above it: let go
+                self.aims.append({"phase": self.phase, "short_mm": round(1e3 * dist, 1), "short_deg": round(ang, 1)})
+                self.note = f"put_down ({1e3 * dist:.0f} mm short: on the table)"
+                return True
             self._fail(f"{self.phase}: the hand stopped {1e3 * dist:.0f} mm / {ang:.0f} deg from its target "
                        f"({m.n_corr} corrections)")
         return False
@@ -576,9 +704,19 @@ class ScriptedPickPolicy(Policy):
             self._grip("close", obs, "squeeze")
         elif ph == "lift":
             if self.previewing or self.method == "fixed" or not s["check_lift"]:
-                self._enter("transport", obs, self.way["over"])
+                self._carry(obs)
             else:
                 self._enter("check", obs)
+        elif ph == "to_pour":
+            self._enter("pour", obs, self.way["pour_peak"], s["slow_m_s"], speed_deg=self.pour["turn_deg_s"])
+        elif ph == "pour":
+            self._enter("hold", obs)
+        elif ph == "unpour":
+            self._enter("return", obs, self.way["over"])
+        elif ph == "return":
+            self._enter("put_down", obs, self.way["put_down"], s["slow_m_s"])
+        elif ph == "put_down":
+            self._grip("release", obs, "open")
         elif ph == "back":
             if self.move.goal is not self.start_pose:
                 self._enter("back", obs, self.start_pose)
@@ -600,10 +738,14 @@ class ScriptedPickPolicy(Policy):
         if t < s["check_s"]:
             return
         if not self.check_seen:
-            return self._enter("transport", obs, self.way["over"], note="transport (cube not tracked at the check)")
+            return self._carry(obs, "(cube not tracked at the check)")
         d = np.median(self.check_seen, axis=0) - self.picked
+        if self.task == "pour" and d[2] <= -s["miss_height_m"]:
+            # lower than it stood: knocked over (a can on its side; 2026-12-13 one was poured and put back "held"
+            # this way). It can't be picked from the side lying down: stop.
+            self._fail(f"check: the can fell over (tracked {-1e3 * d[2]:.0f} mm lower than it stood)")
         if abs(d[2]) >= s["miss_height_m"]:
-            return self._enter("transport", obs, self.way["over"])
+            return self._carry(obs)
         self.misses.append(round(float(1e3 * np.linalg.norm(d[:2]))))     # mm the tracked cube is from where it was
         if self.retries >= s["max_retries"]:
             self._fail(f"check: the cube stayed on the table ({self.retries + 1} tries)")
@@ -612,6 +754,11 @@ class ScriptedPickPolicy(Policy):
             self._fail("check: the cube stayed on the table, no time for another try")
         self._grip("reopen", obs, "open")
         self.note = "reopen (the cube stayed on the table)"
+
+    def _carry(self, obs, why=None):
+        """Held: on to the tray (place) or the bowl (pour)."""
+        phase, goal = ("to_pour", "pour_start") if self.task == "pour" else ("transport", "over")
+        self._enter(phase, obs, self.way[goal], note=f"{phase} {why}" if why else None)
 
     def _retry(self, obs):
         """After a miss, hand open above the cube: plan again from here (module docstring, `check`)."""
@@ -623,10 +770,29 @@ class ScriptedPickPolicy(Policy):
             self._enter("relocate", obs)
 
     def _finish(self, obs):
+        if self.task == "pour":
+            return self._finish_pour(obs)
         T = self._pose(obs, self.cube_i)
         inside = T is not None and self.box is not None and self._in_box(self._centre(T), self.box)
         outcome = ("preview" if self.previewing else "waypoints replayed" if self.method == "fixed" else
                    "cube in the tray" if inside else "cube not seen in the tray")
+        self._log(outcome)
+        self._enter("done", obs, note=f"done: {outcome}")
+        self.finished = True
+
+    def _finish_pour(self, obs):
+        """Is the can standing where it was picked (within pour.verify_m, its centre at its standing height)?"""
+        T = self._pose(obs, self.cube_i)
+        if self.previewing:
+            outcome = "preview"
+        elif T is None:
+            outcome = "can not seen at the end"
+        else:
+            c, want = self._centre(T), self._centre(self.cube)
+            dxy, dz = np.linalg.norm(c[:2] - want[:2]), c[2] - want[2]
+            outcome = (f"can back on the table ({1e3 * dxy:.0f} mm from where it was)"
+                       if dxy < self.pour["verify_m"] and abs(dz) < self.s["max_height_diff_m"]
+                       else f"can not where it was put ({1e3 * dxy:.0f} mm away, {1e3 * dz:+.0f} mm in height)")
         self._log(outcome)
         self._enter("done", obs, note=f"done: {outcome}")
         self.finished = True

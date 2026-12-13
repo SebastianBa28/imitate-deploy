@@ -1,0 +1,79 @@
+# Pour from a Red Bull can into the metal bowl, from one Aria demo (imitate-demo episode 5, pouring_dec13; dataset copy
+# in datasets/imitate-demo-dec13): the can picked from the side, tilted over the bowl, put back where it stood.
+#   python tools/extract_skill.py ../../datasets/imitate-demo-dec13 --pour --episode 5 --slots "red bull can,metal bowl"
+#   IMITATE_DEPLOY_CONFIG=config/station_scripted_pour.yaml pixi run --as-is -e pose real-fp
+# Offline (no robot): IMITATE_DEPLOY_CONFIG=config/station_scripted_pour.yaml python tools/pour_reach.py
+# Phases and planning: deploy/policies/scripted_pick.py (task: pour) and deploy/policies/pour.py.
+extends: station_scripted_tin.yaml
+policy:
+  scripted:
+    task: pour
+    skill_file: config/skill_pour.yaml
+    runs_file: .cache/scripted_runs_pour.jsonl
+    # recorded 2026-12-13 (tools/record_hand_posture.py, the can shaped into the hand across the palm, torque off):
+    # fingers curled round the can (middle segments + tips on it, knuckle segments 4-7 cm off), `open` = the tin's
+    # straight fingers (clears the can by >= 22 mm on the way in). Robot 2026-12-13: held the can once, poorly.
+    hand_file: config/scripted_grasp_redbull.yaml
+    steady_mm: 20.0                 # the shiny can and bowl: 15 stopped `locate` twice (15, 17 mm; 2026-12-13)
+    close_s: 2.0                    # slower than the cube's 1 s: at 1 s the fingers pushed the can before holding it
+    # close_stages (thumb [0, 0.4], fingers [0.4, 1]) was tried on 2026-12-13: the closing thumb pushed the can out.
+    # All at once (the default): the can was lifted off the table and tipped between the fingertips and the thumb
+    # (captures ~/grasp_captures/try3). By the hand model the tips meet the can (degrees round it from its side facing
+    # the palm): thumb ~114, index / middle ~80, ring ~57, pinky ~10: ring and pinky push on its near side, low on it.
+    close_share: {pinky: 0.5, ring: 0.45}  # curled part way, ~5 mm clear of the can (model: tips touch at ~0.55 pinky / ~0.5 ring;
+                                    # squeeze 10). Robot 2026-12-13 with pinky 0 / ring
+                                    # 0.3: held the can and poured, the straight pinky looked odd
+    squeeze_deg: 10.0               # 25 (the tin's) drove the tips round the can and turned it
+    pour:
+      style: wrist                  # wrist: pour by rolling joint 7, the flange still (deploy/policies/pour.py);
+                                    # demo: the demonstrated pour as it is (the arm carries the hand round a circle,
+                                    # the elbow swings across: the human rolls the forearm, joint 7 is 66 deg off that)
+      reach_tol_m: 0.05             # pour / unpour arrive this close (flange; the arm settled 26 mm / 7 deg off the
+      reach_tol_deg: 15.0           # peak on 2026-12-13); after step_timeout_s they carry on anyway, logged
+      turn_deg_s: 30.0              # peak rotation speed while tilting and back (the demo: ~100 deg in 1.4 s)
+      hold_s: null                  # how long the can is held tilted; null = the demo's (0.9 s)
+      approach_m: 0.12              # the approach starts this far from the can along the demonstrated direction
+      min_approach_deg: 0.0         # the approach made at least this steep (the demo's is ~52 deg)
+      put_down_clear_m: 0.005
+      put_down_tol_m: 0.02        # put_down timed out this close (the can on the table stops the hand): release       # the can is let go this far above the table
+      can_clear_m: 0.01             # the carried can at least this far above the table (outside lift / put down)
+      bowl_clear_m: 0.015           # hand and can at least this far from the bowl's outline (its radius and rim)
+      min_margin_deg: 15.0          # every joint at least this far from its limit along the whole path (planned); the
+                                    # corrections (max_correction_deg 15) turn the commanded pose up to that much off
+                                    # it: at 5, a pour planned with 11 deg to spare hit j5's limit in the dry run
+      verify_m: 0.05                # at the end, the can stands within this of where it was picked
+      plan_timeout_s: 20.0          # the plan runs in a thread (phase `plan`, ~1-5 s); the run stops after this
+      home_joints_deg: [2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4]   # arm.home's joints: the IK's start
+      variants:                     # [d_pour, d_grasp] deg about the vertical, tried in order (pour.py). Dry run
+                                    # (tools/pour_reach.py, 46 layouts, can 27 cm from the bowl): the demo as is
+                                    # fits 7; these 30 (the last six add 7, planning then takes up to ~5 s); never
+                                    # with the can left of the bowl (60-90 deg: the arm or arm.workspace)
+        - [0, 0]
+        - [0, 30]
+        - [0, -30]
+        - [30, 0]
+        - [-30, 0]
+        - [30, 30]
+        - [-30, -30]
+        - [60, 0]
+        - [-60, 0]
+        - [0, 60]
+        - [0, -60]
+        - [60, 60]
+        - [-60, -60]
+        - [90, 90]
+        - [-90, -90]
+        - [0, 90]
+        - [0, -90]
+        - [0, 120]
+        - [0, -120]
+        - [60, 120]
+        - [-60, -120]
+        - [0, 180]
+        - [90, 180]
+        - [-90, 180]
+vision:
+  prompts: ["red bull can", "metal bowl"]
+  n_points: [200, 300]
+  fp:
+    objects: [redbull, bowl]

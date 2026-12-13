@@ -1,0 +1,22 @@
+# Grasp file for deploy/policies/scripted_pick.py, written by tools/record_hand_posture.py on 2026-12-13 19:31: the hand shaped around the object by hand (torque off), 200 readings, largest joint change 0.0 deg.
+# --skill config/skill_pour.yaml --radius 0.0258 --touching thumb,index,middle,ring,pinky. `open` copied from config/scripted_grasp_tin.yaml.
+# Joints in deg (kinematics.hand.JOINT_NAMES; the wrist is ignored, it stays at policy.retarget.wrist_deg).
+# object_in_palm_m: the object's centre in the palm frame when grasped (+x index -> pinky, +y out of the
+# palm, +z along the fingers).
+# fit: [0.002, 0.0662, 0.1204]   # fitted to thumb, index, middle, ring, pinky: tips 10, 9, 2, 0, 5 mm off a 25.8 mm radius
+# can axis in the palm frame [-0.95, -0.33, -0.02] (x index->pinky, y out of the palm, z fingers)
+# distance from the can's surface, mm (joints from the knuckle out, last = tip; < 0 = inside the can):
+#   thumb    +73   +69   +55   +35   +10   (touching)
+#   index    +49   +36    +3    -9   (touching)
+#   middle   +50   +41    +2    +2   (touching)
+#   ring     +60   +49   +11    -0   (touching)
+#   pinky    +68   +57   +28    -5   (touching)
+object_in_palm_m: [0.002, 0.0662, 0.1204]
+open:
+  joints_deg: {index_abd: 17.95, index_mcp: 0.0, index_pip: 0.0, middle_abd: 2.75, middle_mcp: 0.0, middle_pip: 0.0, pinky_abd: -4.12,
+  pinky_mcp: 0.0, pinky_pip: 0.0, ring_abd: -6.96, ring_mcp: 0.0, ring_pip: 0.0, thumb_abd: -1.0, thumb_cmc: 0.0,
+  thumb_dip: 3.92, thumb_mcp: 27.0}
+grasp:
+  joints_deg: {index_abd: -6.61, index_mcp: 50.36, index_pip: 46.74, middle_abd: 1.87, middle_mcp: 71.13, middle_pip: 41.35, pinky_abd: 8.97,
+  pinky_mcp: 56.02, pinky_pip: 18.87, ring_abd: 8.65, ring_mcp: 61.24, ring_pip: 48.54, thumb_abd: -5.9, thumb_cmc: -0.27,
+  thumb_dip: 39.54, thumb_mcp: 33.23}

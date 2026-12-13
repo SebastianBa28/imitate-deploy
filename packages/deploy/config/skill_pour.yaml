@@ -1,0 +1,111 @@
+# Pouring skill from one Aria demonstration, written by tools/extract_skill.py --pour: don't edit by hand.
+# Frame B: origin = the bowl's centre on the table, z up, x = from the bowl towards the can where it is
+# picked. Positions in m in B; palm_R = the ORCA palm's axes in B (columns: x index->pinky, y out of the palm,
+# z along the fingers). can_m = the can's centre (middle of its axis). Meaning: extract_skill.py, POUR.
+source: {dataset: imitate-demo-dec13, episode: 5, recording: pouring_dec13, slots: 'red bull can,metal bowl', keyframes: automatic}
+can: {length_m: 0.1344, radius_m: 0.0256}
+bowl: {radius_m: 0.1058}
+grasp:
+  palm_R:
+  - [0.3245, -0.9456, 0.025]
+  - [-0.0293, 0.0163, 0.9994]
+  - [-0.9454, -0.3251, -0.0224]
+  approach_dir: [0.149, -0.592, 0.792]
+  can_in_palm_m: [0.0025, 0.0419, 0.108]
+  height_on_can_m: 0.0407
+lift: {height_m: 0.15}
+pour:
+  start:
+    can_m: [0.2429, 0.044, 0.2176]
+    palm_R:
+    - [0.5382, -0.8137, -0.2197]
+    - [0.2578, -0.0892, 0.9621]
+    - [-0.8025, -0.5744, 0.1617]
+  peak:
+    can_m: [0.0748, 0.0542, 0.189]
+    palm_R:
+    - [0.5333, 0.6821, -0.5003]
+    - [0.6182, 0.0895, 0.7809]
+    - [0.5774, -0.7258, -0.3739]
+  turn_deg: 120.7
+  turn_axis: [0.133, -0.919, 0.372]
+  can_tilt_deg: 128.6
+  mouth_m: [0.0305, 0.026, 0.147]
+  tilt_s: 1.4
+  hold_s: 0.9
+  untilt_s: 1.1
+place:
+  from_pick_m: [0.0341, -0.017, 0.0028]
+keyframes:
+  approach:
+    frame: 14
+    time_s: 1.4
+    palm_turned_deg: 21.5
+    can_m: [0.2716, -0.0018, 0.0658]
+    palm_pose:
+    - [0.6161, -0.7823, 0.0921, 0.3121]
+    - [-0.1777, -0.0241, 0.9838, -0.1652]
+    - [-0.7674, -0.6225, -0.1538, 0.1967]
+  grasp:
+    frame: 23
+    time_s: 2.3
+    palm_turned_deg: 0.0
+    can_m: [0.266, -0.0, 0.0941]
+    palm_pose:
+    - [0.3245, -0.9456, 0.025, 0.3021]
+    - [-0.0293, 0.0163, 0.9994, -0.1086]
+    - [-0.9454, -0.3251, -0.0224, 0.1126]
+  lift:
+    frame: 25
+    time_s: 2.5
+    palm_turned_deg: 2.5
+    can_m: [0.2801, 0.0158, 0.1493]
+    palm_pose:
+    - [0.3541, -0.9348, 0.0273, 0.3127]
+    - [-0.0005, 0.029, 0.9996, -0.0911]
+    - [-0.9352, -0.354, 0.0098, 0.1566]
+  pour_start:
+    frame: 28
+    time_s: 2.8
+    palm_turned_deg: 23.6
+    can_m: [0.2429, 0.044, 0.2176]
+    palm_pose:
+    - [0.5382, -0.8137, -0.2197, 0.2871]
+    - [0.2578, -0.0892, 0.9621, -0.0485]
+    - [-0.8025, -0.5744, 0.1617, 0.2389]
+  pour_peak:
+    frame: 42
+    time_s: 4.2
+    palm_turned_deg: 120.7
+    can_m: [0.0748, 0.0542, 0.189]
+    palm_pose:
+    - [0.5333, 0.6821, -0.5003, 0.0963]
+    - [0.6182, 0.0895, 0.7809, -0.0375]
+    - [0.5774, -0.7258, -0.3739, 0.2764]
+  pour_end:
+    frame: 53
+    time_s: 5.3
+    palm_turned_deg: 23.1
+    can_m: [0.2331, 0.0314, 0.1755]
+    palm_pose:
+    - [0.6681, -0.7439, 0.0165, 0.275]
+    - [-0.0475, -0.0205, 0.9987, -0.0889]
+    - [-0.7426, -0.6679, -0.0491, 0.2187]
+  put_down:
+    frame: 61
+    time_s: 6.1
+    palm_turned_deg: 21.0
+    can_m: [0.3002, -0.017, 0.07]
+    palm_pose:
+    - [0.4526, -0.8267, 0.3342, 0.3011]
+    - [-0.2264, 0.2559, 0.9398, -0.1312]
+    - [-0.8625, -0.501, -0.0713, 0.1002]
+  release:
+    frame: 65
+    time_s: 6.5
+    palm_turned_deg: 16.0
+    can_m: [0.2911, -0.0116, 0.0673]
+    palm_pose:
+    - [0.3994, -0.8771, 0.2667, 0.3219]
+    - [-0.0299, 0.2783, 0.96, -0.1558]
+    - [-0.9163, -0.3914, 0.085, 0.1786]

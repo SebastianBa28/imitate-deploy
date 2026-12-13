@@ -92,3 +92,4 @@ station:
     "Cube → metal bowl": config/station_scripted_cube_bowl.yaml   # pick from the cube demo, place from the tin's
     "Tin → metal bowl": config/station_scripted_tin.yaml
     "Tin → cardboard box": config/station_scripted_tin_tray.yaml   # pick from the tin demo, place from the cube's
+    "Red Bull → pour into metal bowl": config/station_scripted_pour.yaml   # task: pour, from the pouring demo

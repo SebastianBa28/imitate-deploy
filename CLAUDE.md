@@ -176,6 +176,19 @@ nodes). No linter, formatter or tests are configured.
   reverse (cube demo's grasp + lift, tin demo's place; imitate-demo episode 4 is a real cube+bowl demo, kept aside to
   compare with). Switch in the GUI: Policy card "Task" = `station.profiles` (label -> config); policy_node
   and the tracker take `profile <config>` (idle only; the tracker keeps its networks, ~5-11 s), then Track objects.
+  **Pour** (2026-12-13, `config/station_scripted_pour.yaml`, `policy.scripted.task: pour`): a Red Bull can
+  (`config/meshes/redbull.*`, = the dataset's slots) picked from the side, tilted over the metal bowl, put back where it
+  stood; skill `config/skill_pour.yaml` from `extract_skill.py --pour` (imitate-demo episode 5, copy with it in
+  `datasets/imitate-demo-dec13`; frame B = bowl centre, x towards the can). After `check`: to_pour → pour → hold → unpour
+  → return → put_down → release → retreat (back along the approach) → verify. `deploy/policies/pour.py` `PourPlanner`
+  searches `pour.variants` (grasp turned about the can, pour about the bowl) with workspace/table/bowl checks + Panda IK
+  (`min_margin_deg` 15 = the corrections' reach; planning runs in a thread, phase `plan`). `pour.style`: `demo` (the
+  demo's palm path) or `wrist` (default: the can tipped about joint 7's direction; 26/46 layouts vs 30, but also with
+  the can left of the bowl; bigger arm motion).
+  Offline: `tools/pour_reach.py` (the policy in scripted_dryrun's simulation, 46 layouts: 30 pour; never with the can
+  left of the bowl). Grasp = the tin's preset (not recorded for the can). Episode 5's bowl slots are NOT
+  `bowl.obj`'s (a different mesh). The tools need pyarrow (no pixi env has it): `uv run --no-config --with
+  'numpy<2.3' --with pyarrow --with pyyaml --with scipy python -I tools/...`.
 - **Human-like retargeting** (ported 2026-12-10 from `origin/retarget/human-to-orca`, `imitate_common` → `kinematics`;
   that branch's `packages/retarget/README.md` has the measurements): `policy.hand_scale.file:
   config/retarget/hand_scale.json` = knuckle-anchored `HandScaler` (palm 0.92, fingers 0.85–1.02, human knuckles;
