@@ -181,7 +181,7 @@ policy:
     open_below: 0.4                 # ... and opening when it falls to this (hysteresis)
     lead_steps: 0                   # read the flag this many plan steps ahead (finger latency)
     close_s: 3.0                    # open -> closed over this time (the sim's scripted grasp)
-    open_s: 1.0
+    open_s: 0.05
     open:                           # joint degrees, missing joints = hand.NEUTRAL_DEG (the sim's OPEN, 823f0e0)
       {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 0, thumb_dip: 0, index_abd: 0, index_mcp: 0, index_pip: 0,
        middle_abd: 0, middle_mcp: 0, middle_pip: 0, ring_abd: 0, ring_mcp: 0, ring_pip: 0,

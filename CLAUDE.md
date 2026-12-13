@@ -157,6 +157,16 @@ nodes). No linter, formatter or tests are configured.
   Checked on the training machine (2026-12-11): deploy `PolicyCore` = imitate-il `metrics.load_predictor` (points
   0.000 mm, grasp probabilities < 3e-7; also an `IL_OBJ_ID` model), a kinematic closed loop (objects held still)
   closes at 9-10 cm palm-cube, then lifts. Not run: `gui_check.py`, the real robot.
+- **Dec 13 policies** (2026-12-13; spec `deploy_changes_2026-12-13.md` in the repo root, untracked;
+  `IMITATE_DEPLOY_CONFIG=config/station_dec13.yaml`): palm + grasp AINA from imitate-il `aina-fp-grasp-done-lag`
+  (6632c64): MLP grasp head, optional done head, grasp-state input (`grasp_emb`, 0 open / 1 closed / 2 unknown, on the
+  hand tokens before the GPT), object labels (`object_emb` + `object_ids` buffer, not the Dec 11 `wobj`). `AinaPolicy.variant(sd)`
+  reads which parts a checkpoint has; `PolicyCore` builds the model from it (Dec 11 checkpoints still load).
+  `predict(..., with_grasp=True, grasp_state=s)` -> (points, grasp p, done p | None). `PointTrackPolicy` feeds
+  `1 if g_closing else 0` (`policy.grasp.state_input: unknown` = 2), runs done p through the chunk executor like the
+  grasp flag, and sets `finished` after `policy.done.ticks` ticks >= `done.above` with the cube over the tray and the
+  hand open; policy_node then stops with "done: ..." and holds or homes (`done.then`). Checked offline with
+  synthetic checkpoints only (forward = the spec's reference snippet); parity with `metrics.load_predictor` not run.
 - **Human-like retargeting** (ported 2026-12-10 from `origin/retarget/human-to-orca`, `imitate_common` → `kinematics`;
   that branch's `packages/retarget/README.md` has the measurements): `policy.hand_scale.file:
   config/retarget/hand_scale.json` = knuckle-anchored `HandScaler` (palm 0.92, fingers 0.85–1.02, human knuckles;

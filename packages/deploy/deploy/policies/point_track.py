@@ -42,6 +42,14 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
                       carried) until released (cube over the tray and the fingertips opened). Off by default.
                       carry.trigger: grasp = the grasp flag (hand fully closed) starts the carry instead of the
                       pre-grasp detector (palm + grasp policies).
+  grasp state in    = Dec 13 grasp_input models (deploy_changes_2026-12-13.md): every prediction also gets the hand's
+                      grasp state, 1 while the flag is closing/closed (g_closing), else 0 (0 at Start); policy.grasp.
+                      state_input: unknown feeds 2 (the state hidden, as for 30 % of the training samples) instead.
+  done flag         = Dec 13 done-head models: the done probability goes through the chunk executor like the grasp
+                      flag; the run ends (`finished`; policy_node then holds or homes, policy.done.then) once it stays
+                      >= policy.done.above for policy.done.ticks ticks AND the cube centre is inside the tray's xy
+                      footprint AND the hand is open (each condition switchable). policy.done.enabled: false = only
+                      report done_p.
 policy_node then applies its usual clamps (hand ROMs, arm workspace).
 
 The model's frame must be the robot base frame (policy.model.frame: robot); a fixed T_model_base can be given
@@ -172,6 +180,25 @@ class PointTrackPolicy(Policy):
         self.q_open = _posture(gp.get("open"), hand.NEUTRAL_RAD)
         self.q_closed = _posture(gp.get("closed"), hand.NEUTRAL_RAD)
         self.g_closing, self.grip, self.grasp_p = False, 0.0, 0.0
+        self.state_input = gp.get("state_input", "command")
+        if self.state_input not in ("command", "unknown"):
+            raise ValueError(f"policy.grasp.state_input {self.state_input!r}: command or unknown")
+        if getattr(self.core, "grasp_input", False) and not self.grasp:
+            raise ValueError("the model takes the grasp state but policy.model.grasp is off")
+        dc = pc.get("done") or {}
+        self.has_done = bool(getattr(self.core, "has_done", False))
+        self.done_enabled = bool(dc.get("enabled", True)) and self.has_done
+        self.done_above = float(dc.get("above", 0.8))
+        self.done_ticks = int(dc.get("ticks", 5))
+        self.done_need_tray = bool(dc.get("need_over_tray", True))
+        self.done_need_open = bool(dc.get("need_open", True))
+        self.done_then = dc.get("then", "hold")
+        if self.done_then not in ("hold", "home"):
+            raise ValueError(f"policy.done.then {self.done_then!r}: hold or home")
+        self.done_player = ChunkPlayer(cc.get("execute", 5), 0, cc.get("cross", 3))
+        self.done_ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
+        self.done_p, self.done_count, self.done_plan = 0.0, 0, None
+        self.finished, self.finish_reason = False, ""
         gc = pc.get("carry") or {}
         self.carry_trigger = gc.get("trigger", "pregrasp")
         if self.carry_trigger not in ("pregrasp", "grasp"):
@@ -225,6 +252,18 @@ class PointTrackPolicy(Policy):
             target[:n, 2] = np.maximum(target[:n, 2], self.tip_floor_z)
         return target
 
+    def _over_tray(self, centre):
+        """centre (3,) inside the tray points' xy bounding box."""
+        tray = self.obj_id_slots == self.tray_id
+        if not tray.any():
+            return False
+        lo, hi = self.last_obj[tray, :2].min(0), self.last_obj[tray, :2].max(0)
+        return bool(np.all(centre[:2] > lo) and np.all(centre[:2] < hi))
+
+    def _cube_over_tray(self):
+        cube = self.obj_id_slots == self.cube_id
+        return bool(cube.any()) and self._over_tray(self.last_obj[cube].mean(0))
+
     def _carry(self, obs, tips_now, T_palm):
         """Pre-grasp detection, and (carry.attach) the cube points held rigidly in the palm while carried.
         -> pregrasp flag, carry phase."""
@@ -236,11 +275,7 @@ class PointTrackPolicy(Policy):
             self.last_obj[cube] = transform_points(T_palm @ T_palm_cube, self.cube_in_palm)
             centre = self.last_obj[cube].mean(0)
             spread = float(np.linalg.norm(tips_now - tips_now.mean(0), axis=1).mean())
-            tray = self.obj_id_slots == self.tray_id
-            over_tray = False
-            if tray.any():
-                lo, hi = self.last_obj[tray, :2].min(0), self.last_obj[tray, :2].max(0)
-                over_tray = bool(np.all(centre[:2] > lo) and np.all(centre[:2] < hi))
+            over_tray = self._over_tray(centre)
             if over_tray and spread > self.release_open * open0:
                 self.attached = None
                 return False, "released"
@@ -285,6 +320,10 @@ class PointTrackPolicy(Policy):
         self.grasp_player.reset()
         self.grasp_ensembler.reset()
         self.g_closing, self.grip, self.grasp_p = False, 0.0, 0.0
+        self.done_player.reset()
+        self.done_ensembler.reset()
+        self.done_p, self.done_count, self.done_plan = 0.0, 0, None
+        self.finished, self.finish_reason = False, ""
         self.grasp_plan = None          # the newest plan's raw grasp probabilities (debug), before lead_steps
         self.q_cmd = np.asarray(obs.hand_q, dtype=np.float64).copy()
         self.attached, self.pg_count, self.cube_in_palm = None, 0, None
@@ -322,7 +361,7 @@ class PointTrackPolicy(Policy):
             raise ValueError(f"lookahead_s must be in [0, {horizon:g}] s (the chunk's length)")
         if new["replan_every"] != int(new["replan_every"]) or not 1 <= new["replan_every"] <= self.t_out:
             raise ValueError(f"replan_every must be a whole number of plan steps in [1, {self.t_out}]")
-        for e in (self.ensembler, self.grasp_ensembler):
+        for e in (self.ensembler, self.grasp_ensembler, self.done_ensembler):
             e.window_s, e.k = new["window_s"], new["k"]
         self.lookahead, self.replan_every = new["lookahead_s"], int(new["replan_every"])
         self.time_scale = new["time_scale"]
@@ -338,7 +377,7 @@ class PointTrackPolicy(Policy):
         kp = transform_points(self.T_model_base, kp_base[self.idx])
         self.hand_hist.append(kp)
         self.obj_hist.append(transform_points(self.T_model_base, self.last_obj))
-        infer_ms, chunk, g_chunk = 0.0, None, None
+        infer_ms, chunk, g_chunk, d_chunk = 0.0, None, None, None
         if self.mode == "ensemble":
             need = self.last_chunk is None or self.ticks % self.replan_ticks() == 0
             self.ticks += 1
@@ -347,7 +386,8 @@ class PointTrackPolicy(Policy):
         if need:
             t_pred = time.perf_counter()
             if self.grasp:
-                chunk, g_chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist), with_grasp=True)
+                chunk, g_chunk, d_chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist),
+                                                            with_grasp=True, grasp_state=self.grasp_state_in())
             else:
                 chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist))
             infer_ms = 1e3 * (time.perf_counter() - t_pred)
@@ -356,6 +396,9 @@ class PointTrackPolicy(Policy):
                 self.grasp_plan = np.asarray(g_chunk, dtype=np.float64).reshape(-1).copy()
                 g_chunk = np.concatenate([g_chunk[self.g_lead:], np.repeat(g_chunk[-1:], min(self.g_lead, len(g_chunk)))])
                 g_chunk = g_chunk[:, None, None]                          # (T, 1, 1): the executors' layout
+            if d_chunk is not None:
+                self.done_plan = np.asarray(d_chunk, dtype=np.float64).reshape(-1).copy()
+                d_chunk = self.done_plan[:, None, None]
         if self.mode == "ensemble":
             if chunk is not None:
                 self.ensembler.add(obs.t, chunk, self.dt, start=kp_base[self.idx],
@@ -370,17 +413,25 @@ class PointTrackPolicy(Policy):
             if g_chunk is not None:
                 self.grasp_ensembler.add(obs.t, g_chunk, self.dt, scale=self.time_scale)
             g_now = self.grasp_ensembler.query(tau) if self.grasp else None
+            if d_chunk is not None:
+                self.done_ensembler.add(obs.t, d_chunk, self.dt, scale=self.time_scale)
+            d_now = self.done_ensembler.query(tau) if self.has_done else None
         else:
             if chunk is not None:
                 self.player.add(chunk, kp_base[self.idx])
                 if g_chunk is not None:
                     self.grasp_player.add(g_chunk)
+                if d_chunk is not None:
+                    self.done_player.add(d_chunk)
             plan = self.player.remaining()
             target = self.player.step()
             g_now = self.grasp_player.step() if self.grasp else None
+            d_now = self.done_player.step() if self.has_done else None
             spread = 0.0
         if g_now is not None:
             self._grasp_update(float(np.asarray(g_now).reshape(-1)[0]))
+        if d_now is not None:
+            self._done_update(float(np.asarray(d_now).reshape(-1)[0]))
         target = self._floor(target)
         wrist_meas = obs.hand_q[self.robot.wrist_index]
         rot_deg = 0.0
@@ -411,12 +462,22 @@ class PointTrackPolicy(Policy):
             if self.grasp_plan is not None:
                 self.debug["grasp_plan"] = self.grasp_plan
             self.note = f"{phase}, hand {self._grasp_state()}"
+        if self.has_done:
+            self.debug.update(done_p=self.done_p, done_count=float(self.done_count))
+            if self.done_plan is not None:
+                self.debug["done_plan"] = self.done_plan
+            if self.finished:
+                self.note = f"done ({self.finish_reason})"
         info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3), "obj_tracked": n_valid, "infer_ms": infer_ms,
                 "chunk_spread_mm": spread * 1e3, "replanned": float(chunk is not None), "palm_rot_deg": rot_deg, "pregrasp": float(pregrasp),
                 "attached": float(self.attached is not None),
                 "target_move_mm": float(np.linalg.norm(target[:5] - kp_base[self.idx][:5], axis=1).max() * 1e3)}
         if self.grasp:
             info.update({"grasp_p": self.grasp_p, "grasp_on": float(self.g_closing), "grip": self.grip})
+            if getattr(self.core, "grasp_input", False):
+                info["grasp_state_in"] = float(self.grasp_state_in())
+        if self.has_done:
+            info.update({"done_p": self.done_p, "done_count": float(self.done_count)})
         return Action(hand_q=q, arm_pos=pos, arm_quat=quat, info=info)
 
     def _grasp_update(self, p):
@@ -429,6 +490,27 @@ class PointTrackPolicy(Policy):
         rate = self.dt / self.g_close_s if self.g_closing else -self.dt / self.g_open_s
         g = self.grip + rate
         self.grip = 1.0 if g > 1.0 - 1e-9 else 0.0 if g < 1e-9 else float(g)   # exact ends (0.1 * 10 != 1.0)
+
+    def grasp_state_in(self):
+        """The grasp state fed to grasp_input models: 1 closing/closed, 0 open/opening (the training label: 1 from
+        the closing onset to the frame before the opening starts); 2 = unknown (policy.grasp.state_input)."""
+        if self.state_input == "unknown":
+            return 2
+        return 1 if self.g_closing else 0
+
+    def _done_update(self, p):
+        """The done probability at this tick -> count of consecutive ticks >= done.above with the cube over the tray
+        and the hand open -> finished after done.ticks."""
+        self.done_p = p
+        ok = p >= self.done_above
+        if ok and self.done_need_tray:
+            ok = self._cube_over_tray()
+        if ok and self.done_need_open:
+            ok = (not self.g_closing) and self.grip <= 0.0
+        self.done_count = self.done_count + 1 if ok else 0
+        if self.done_enabled and not self.finished and self.done_count >= self.done_ticks:
+            self.finished = True
+            self.finish_reason = f"p_done {p:.2f} for {self.done_count} ticks"
 
     def _grasp_state(self):
         if self.g_closing:

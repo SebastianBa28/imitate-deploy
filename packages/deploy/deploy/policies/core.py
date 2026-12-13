@@ -10,6 +10,11 @@ AINA options (imitate-il aina_fit.py, 2026-12-11): policy.model.keypoints may na
 kinematics.hand_points.KEYPOINT_SETS); policy.model.grasp: true = the grasp head (predict(..., with_grasp=True) also
 returns the t_out grasp probabilities); policy.model.object_ids = points per object (e.g. [200, 300]) for a model
 trained with object-ID codes. A checkpoint that records hand_idx / grasp / obj_id (aina_fit.py does) must agree.
+Dec 13 checkpoints (imitate-il aina-fp-grasp-done-lag; deploy_changes_2026-12-13.md): the optional parts (MLP grasp
+head, done head, grasp-state input, object labels) are read off the state_dict (AinaPolicy.variant), so station.yaml
+only needs policy.model.grasp: true. predict(..., grasp_state=s) feeds the hand's grasp state (0 open, 1 closed,
+2 unknown; ignored by models without that input); with_grasp returns (points, grasp p, done p or None).
+Without a checkpoint (random weights) policy.model.grasp_head: mlp, done, grasp_input, object_labels build them.
 """
 import importlib
 
@@ -40,15 +45,13 @@ class PolicyCore:
         self.grasp = bool(model_conf.get("grasp", False))
         obj_points = tuple(int(n) for n in (model_conf.get("object_ids") or ()))
         module, cls = model_conf.get("module", DEFAULT_MODEL).split(":")
+        Model = getattr(importlib.import_module(module), cls)
         kwargs = dict(model_conf.get("kwargs") or {})
         if self.grasp:
             kwargs["grasp"] = True          # AinaPolicy only
         if obj_points:
             kwargs["obj_points"] = obj_points
-        self.model = getattr(importlib.import_module(module), cls)(
-            n_hand=self.k, t_in=self.t_in, t_out=self.t_out, n_obj_points=int(model_conf.get("n_obj_points", 500)),
-            **kwargs)
-        self.checkpoint, embedded = None, None
+        self.checkpoint, embedded, sd, path = None, None, None, None
         if checkpoint:
             path = cfg.resolve(checkpoint)
             sd = _load(path, self.device)
@@ -56,7 +59,33 @@ class PolicyCore:
                 if "mean" in sd and "std" in sd:
                     embedded = sd
                 self._check_meta(sd, bool(obj_points))
-                sd = sd["model"]
+                ck, sd = sd, dict(sd["model"])
+                if "object_emb.weight" in sd and "object_ids" not in sd and ck.get("object_ids") is not None:
+                    sd["object_ids"] = torch.as_tensor(ck["object_ids"]).long()
+        if hasattr(Model, "variant"):       # AinaPolicy: the Dec 13 optional parts
+            asked = {k: model_conf[k] for k in ("done", "grasp_input", "object_labels") if k in model_conf}
+            if sd is not None:
+                v = Model.variant(sd)
+                if bool(v["grasp"]) != self.grasp:
+                    raise ValueError(f"the checkpoint {'has' if v['grasp'] else 'has no'} a grasp head, station.yaml "
+                                     f"policy.model.grasp is {self.grasp}")
+                for k, want in asked.items():
+                    if (bool(want) if k != "object_labels" else int(want)) != v[k]:
+                        raise ValueError(f"station.yaml policy.model.{k}: {want!r}, the checkpoint: {v[k]!r}")
+            else:
+                v = {"grasp": (model_conf.get("grasp_head", "linear") if self.grasp else False),
+                     "done": bool(asked.get("done")), "grasp_input": bool(asked.get("grasp_input")),
+                     "object_labels": int(asked.get("object_labels", 0))}
+                if v["grasp"] == "linear":
+                    v["grasp"] = True
+            kwargs.update(v)
+            if not kwargs["grasp"]:
+                kwargs.pop("grasp")
+        self.has_done = bool(kwargs.get("done"))
+        self.grasp_input = bool(kwargs.get("grasp_input"))
+        self.model = Model(n_hand=self.k, t_in=self.t_in, t_out=self.t_out,
+                           n_obj_points=int(model_conf.get("n_obj_points", 500)), **kwargs)
+        if sd is not None:
             self.model.check_state_dict(sd)
             self.model.load_state_dict(sd, strict=True)
             self.checkpoint = str(path)
@@ -89,19 +118,26 @@ class PolicyCore:
                              f"{'set' if obj_id else 'not set'}")
 
     @torch.no_grad()
-    def predict(self, hand_hist, obj_hist, with_grasp=False):
-        """hand_hist (t_in, K, 3), obj_hist (t_in, M, 3) in metres, oldest first, no NaN.
+    def predict(self, hand_hist, obj_hist, with_grasp=False, grasp_state=None):
+        """hand_hist (t_in, K, 3), obj_hist (t_in, M, 3) in metres, oldest first, no NaN. grasp_state: the hand's
+        grasp state for grasp_input models (0 open, 1 closed, 2 unknown; None = 2), not normalised.
         Returns (t_out, K, 3) future hand points in metres; with_grasp: (points, (t_out,) grasp probabilities or
-        None without a grasp head)."""
+        None without a grasp head, (t_out,) done probabilities or None without a done head)."""
         h = torch.as_tensor(np.asarray(hand_hist, np.float32), device=self.device)[None]
         o = torch.as_tensor(np.asarray(obj_hist, np.float32), device=self.device)[None]
         if self.mean is not None:
             h, o = (h - self.mean) / self.std, (o - self.mean) / self.std
-        y = self.forward(h, o)
+        if self.grasp_input:
+            s = torch.tensor([2 if grasp_state is None else int(grasp_state)], dtype=torch.long, device=self.device)
+            y = self.forward(h, o, grasp_state=s)
+        else:
+            y = self.forward(h, o)
         if self.mean is not None:
             y = y * self.std + self.mean
         pts = y[0].cpu().numpy().astype(np.float64)
         if not with_grasp:
             return pts
         g = self.model.predict_grasp() if self.grasp else None
-        return pts, (None if g is None else g[0].cpu().numpy().astype(np.float64))
+        d = self.model.predict_done() if self.has_done else None
+        return (pts, None if g is None else g[0].cpu().numpy().astype(np.float64),
+                None if d is None else d[0].cpu().numpy().astype(np.float64))

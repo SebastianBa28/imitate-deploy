@@ -1,0 +1,29 @@
+# Dec 13 palm + grasp policies (imitate-il aina-fp-grasp-done-lag, 6632c64; deploy_changes_2026-12-13.md): AINA on
+# RWR-Imitate/aina-fp, 3 palm keypoints + the 500 ordered FoundationPose slots (200 cube + 300 tray) -> 30 steps of palm
+# points + grasp probabilities (MLP head); grasp_in_done* also take the grasp state and predict a done flag. The optional
+# parts are read off the checkpoint (AinaPolicy.variant): only the file changes between the four runs.
+#   IMITATE_DEPLOY_CONFIG=config/station_dec13.yaml pixi run --as-is -e pose real-fp
+# Checkpoints (USB export_2026-12-13, see its README; best = lowest validation trajectory error, last_in-progress = a
+# mid-training copy):
+#   1_cube-box-labels_mse__erky9tjs__best_ep40.pt           cube/tray labels (object_emb), no grasp in, no done
+#   2_no-labels_l1__8ull0sko__best_ep130.pt                 no labels, no grasp in, no done
+#   3_no-labels_l1_grasp-in_done__497it90h__best_ep190.pt   grasp state in + done flag
+#   4_no-labels_l1_grasp-in_done_lag__tf9hjs0p__best_ep180.pt   the same, trained on observations 0-0.5 s old
+extends: station.yaml
+policy:
+  checkpoint: checkpoints/4_no-labels_l1_grasp-in_done_lag__tf9hjs0p__best_ep180.pt
+  model:
+    keypoints: palm
+    grasp: true
+    object_ids: []                  # not the Dec 11 wobj codes (the labelled run's object_emb comes with the checkpoint)
+  grasp:
+    state_input: command            # command = 1 while closing/closed, else 0; unknown = always 2 (no feedback)
+  done:                             # done-flag models only (PointTrackPolicy._done_update)
+    enabled: true                   # false = only report done_p (metrics, /policy/debug)
+    above: 0.8                      # p_done at the current plan step at least this ...
+    ticks: 5                        # ... for this many consecutive ticks ...
+    need_over_tray: true            # ... with the cube centre inside the tray's xy footprint ...
+    need_open: true                 # ... and the hand fully open
+    then: hold                      # hold = stop sending (the arm keeps the last target); home = go home
+  carry:
+    trigger: grasp                  # the policy's own grasp (hand closed) marks the carry phase

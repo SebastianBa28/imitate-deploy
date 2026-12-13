@@ -474,9 +474,19 @@ class AinaPolicy(nn.Module):
     # CHANGED (deploy): sizes as arguments, the branch's constants as defaults
     # CHANGED (deploy): + grasp (the grasp head, aina_fit.py IL_GRASP) and obj_points (object-ID codes, IL_OBJ_ID: the
     # points per object in token order, e.g. (200, 300); () = off), both as trained in imitate-il
+    # CHANGED (deploy, 2026-12-13): the Dec 13 checkpoints (imitate-il aina-fp-grasp-done-lag, 6632c64): grasp="mlp" =
+    # the grasp head as Linear(512, 256) + ReLU + Linear(256, t_out) (grasp=True: the Dec 11 single Linear);
+    # done = a done head of the same shape on the same input; grasp_input = nn.Embedding(3, 192) of the hand's grasp
+    # state (0 open, 1 closed, 2 unknown) added to the hand tokens before the GPT; object_labels = n labels:
+    # nn.Embedding(n, 192) indexed by the (n_obj_points,) buffer object_ids (loaded from the checkpoint), added to the
+    # object tokens before the GPT (not the wobj path above)
     def __init__(self, n_hand=N_HAND, t_in=OBS_HORIZON, t_out=PRED_HORIZON, n_obj_points=NUM_OBJECT_POINTS,
-                 grasp=False, obj_points=()):
+                 grasp=False, obj_points=(), done=False, grasp_input=False, object_labels=0):
         super().__init__()
+        if grasp not in (False, True, "linear", "mlp"):
+            raise ValueError(f"AinaPolicy: grasp {grasp!r}: False, True / 'linear' or 'mlp'")
+        if done and grasp != "mlp":
+            raise ValueError("AinaPolicy: done needs grasp='mlp' (the Dec 13 heads)")
         if n_hand < 1:
             raise ValueError(f"AinaPolicy: n_hand must be >= 1, got {n_hand}")
         obj_points = tuple(int(n) for n in (obj_points or ()))
@@ -516,10 +526,20 @@ class AinaPolicy(nn.Module):
             predict_distribution=False,         # learner.predict_distribution
         )
         # CHANGED (deploy): grasp logits for the t_out future steps from the mean of the hand tokens' features
-        self.grasp_head = nn.Linear(512, t_out) if grasp else None
+        def mlp_head():   # CHANGED (deploy, 2026-12-13): the Dec 13 grasp / done heads
+            return nn.Sequential(nn.Linear(512, 256), nn.ReLU(), nn.Linear(256, t_out))
+        self.grasp_head = (mlp_head() if grasp == "mlp" else nn.Linear(512, t_out)) if grasp else None
+        self.done_head = mlp_head() if done else None
+        d_tok = 64 * 3      # the VN encoder's flattened token size (= GPT input_dim)
+        self.grasp_emb = nn.Embedding(3, d_tok) if grasp_input else None
+        self.object_emb = nn.Embedding(int(object_labels), d_tok) if object_labels else None
+        if object_labels:
+            self.register_buffer("object_ids", torch.zeros(n_obj_points, dtype=torch.long))
         self.grasp_logits = None    # (B, t_out), set by forward when the head exists
+        self.done_logits = None     # (B, t_out), likewise
 
-    def forward(self, input_data, stddev=None, target=None):
+    def forward(self, input_data, stddev=None, target=None, grasp_state=None):
+        # CHANGED (deploy, 2026-12-13): grasp_state (B,) ints 0 open / 1 closed / 2 unknown, for grasp_input models
 
         # Project each point to a "token"
         # input_data: B, obs_horizon, num_total_points, 3
@@ -539,10 +559,24 @@ class AinaPolicy(nn.Module):
         )  # (B, repr_dim * 3, N)
         vn_repr_tokens = vn_repr_tokens.permute(0, 2, 1)  # (B, N, repr_dim * 3)
 
+        # CHANGED (deploy, 2026-12-13): object labels and the grasp state, as imitate-il aina_model.AinaPolicy.forward
+        if self.object_emb is not None:
+            label = torch.zeros_like(vn_repr_tokens[:1])
+            label[:, : self.n_obj_points] = self.object_emb(self.object_ids)
+            vn_repr_tokens = vn_repr_tokens + label
+        if self.grasp_emb is not None:
+            if grasp_state is None:
+                raise ValueError("AinaPolicy: this model takes the grasp state (grasp_state=...)")
+            state = torch.zeros_like(vn_repr_tokens)
+            state[:, -self.n_hand:] = self.grasp_emb(grasp_state.long())[:, None]
+            vn_repr_tokens = vn_repr_tokens + state
+
         # Input it to the policy
         features = self.policy(vn_repr_tokens)  # (B, N, out_features)
         if self.grasp_head is not None:  # CHANGED (deploy)
             self.grasp_logits = self.grasp_head(features[:, -self.n_hand:].mean(dim=1))
+        if self.done_head is not None:  # CHANGED (deploy, 2026-12-13)
+            self.done_logits = self.done_head(features[:, -self.n_hand:].mean(dim=1))
 
         # Input to the head
         pred_action = self.head(
@@ -555,29 +589,49 @@ class AinaPolicy(nn.Module):
 
         return pred_action
 
-    def predict_action(self, input_data):
+    def predict_action(self, input_data, grasp_state=None):
         """From PointPolicy.predict_action: (B, 10, 500 + 8, 3) -> future hand points (B, 30, 8, 3)."""
-        pred_action = self.forward(input_data, stddev=None)
+        pred_action = self.forward(input_data, stddev=None, grasp_state=grasp_state)
         future_hand_points = pred_action[:, -self.n_hand:, :].view(-1, self.n_hand, self.t_out, 3)
         return future_hand_points.permute(0, 2, 1, 3)
 
     # CHANGED (deploy): the interface deploy/policies/core.py uses
-    def predict_points(self, hand, obj):
+    def predict_points(self, hand, obj, grasp_state=None):
         """hand (B, t_in, n_hand, 3), obj (B, t_in, M, 3), both normalised -> (B, t_out, n_hand, 3) normalised.
-        aina_fit.make_batch's layout: object points first, hand points last."""
-        return self.predict_action(torch.cat([obj, hand], dim=2))
+        aina_fit.make_batch's layout: object points first, hand points last. grasp_state (B,) long: grasp_input
+        models only (0 open, 1 closed, 2 unknown)."""
+        return self.predict_action(torch.cat([obj, hand], dim=2), grasp_state=grasp_state)
 
     def predict_grasp(self):
         """CHANGED (deploy): grasp probabilities (B, t_out) of the last predict_points call (None without the head)."""
         return None if self.grasp_head is None else torch.sigmoid(self.grasp_logits)
 
+    def predict_done(self):
+        """CHANGED (deploy, 2026-12-13): done probabilities (B, t_out) of the last predict_points call (None without
+        the head). Index 0 = the next plan step."""
+        return None if self.done_head is None else torch.sigmoid(self.done_logits)
+
+    @staticmethod
+    def variant(sd):
+        """CHANGED (deploy, 2026-12-13): the optional parts a state_dict holds -> constructor kwargs
+        (grasp: False / True (Dec 11 Linear) / "mlp", done, grasp_input, object_labels)."""
+        grasp = "mlp" if "grasp_head.0.weight" in sd else bool("grasp_head.weight" in sd)
+        return {"grasp": grasp, "done": "done_head.0.weight" in sd, "grasp_input": "grasp_emb.weight" in sd,
+                "object_labels": int(sd["object_emb.weight"].shape[0]) if "object_emb.weight" in sd else 0}
+
     def check_state_dict(self, sd):
-        for key, mine, what in (("grasp_head.weight", self.grasp_head is not None, "a grasp head (policy.grasp)"),
-                                ("policy.transformer.wobj.weight", self.policy.transformer.wobj is not None,
-                                 "object-ID codes (policy.model.object_ids)")):
-            if (key in sd) != mine:
-                raise ValueError(f"the checkpoint {'has' if key in sd else 'has no'} {what}, station.yaml "
-                                 f"{'does not ask for it' if key in sd else 'asks for it'}")
+        have = self.variant(sd)
+        mine = {"grasp": "mlp" if isinstance(self.grasp_head, nn.Sequential) else self.grasp_head is not None,
+                "done": self.done_head is not None, "grasp_input": self.grasp_emb is not None,
+                "object_labels": 0 if self.object_emb is None else self.object_emb.num_embeddings}
+        for key, what in (("grasp", "grasp head (policy.model.grasp)"), ("done", "done head"),
+                          ("grasp_input", "grasp-state input"), ("object_labels", "object labels")):
+            if have[key] != mine[key]:
+                raise ValueError(f"checkpoint {what}: {have[key]!r}, the model built from station.yaml: {mine[key]!r}")
+        if ("policy.transformer.wobj.weight" in sd) != (self.policy.transformer.wobj is not None):
+            raise ValueError(f"the checkpoint {'has' if 'policy.transformer.wobj.weight' in sd else 'has no'} "
+                             "object-ID codes (policy.model.object_ids), station.yaml "
+                             f"{'does not ask for them' if 'policy.transformer.wobj.weight' in sd else 'asks for them'}")
         want = {"policy.transformer.wpe.weight": (0, self.n_hand, "keypoints"),
                 "encoder.0.map_to_feat.weight": (1, self.t_in, "t_in"),
                 "head.net.4.weight": (0, 3 * self.t_out, "t_out * 3"),

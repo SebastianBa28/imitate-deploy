@@ -16,6 +16,9 @@ and the hand within 2 deg of its command.
 Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other
 than ARM_FRAME. Stale observations (older than *.stale_s; object
 points: vision.stale_s, when the policy needs them) or a policy exception stop the run with status "fault".
+A policy that ends by itself sets `finished` (PointTrackPolicy: the Dec 13 done flag; `finish_reason`, `done_then`):
+the run stops with message "done: <reason>"; then = hold (idle: nothing more is sent, the arm controller keeps the
+last target) or home (status homing, as the home command; a preview just stops).
 For the dashboard: POLICY_STATE (latched JSON, 1 Hz and on every change: status, message ("<cmd>: ok|<reason>"),
 steps, plugin, uses_arm, home_configured), POLICY_ACTION_HAND / POLICY_ACTION_ARM (the targets after the clamps,
 every tick while previewing, running or homing) and POLICY_METRICS (JSON per tick: latency_ms, loop_hz,
@@ -258,11 +261,21 @@ class PolicyNode(Node):
         self.action_hand_pub.publish(hand_msg)
         if arm_msg is not None:
             self.action_arm_pub.publish(arm_msg)
+        if self.status != "preview":                     # preview: nothing goes to the robot
+            self.hand_cmd_pub.publish(hand_msg)
+            if arm_msg is not None:
+                self.arm_cmd_pub.publish(arm_msg)
+
+        if self.status in ("running", "preview") and getattr(self.policy, "finished", False):
+            self.message = f"done: {getattr(self.policy, 'finish_reason', '') or 'policy finished'}"
+            home = (self.status == "running" and getattr(self.policy, "done_then", "hold") == "home"
+                    and self.home is not None and self.uses_arm and not self.arm_controller_reason())
+            self.status = "homing" if home else "idle"
+            self.get_logger().info(f"{self.message}, {'homing' if home else 'holding'}")
+            self.publish_state()
+            return
         if self.status == "preview":
-            return                                       # nothing goes to the robot
-        self.hand_cmd_pub.publish(hand_msg)
-        if arm_msg is not None:
-            self.arm_cmd_pub.publish(arm_msg)
+            return
 
         if self.status == "homing":
             # reached = the hand at its commanded pose (via IK it can differ slightly from NEUTRAL) and the arm at home
