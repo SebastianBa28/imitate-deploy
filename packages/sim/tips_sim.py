@@ -73,12 +73,25 @@ def main():
     ap.add_argument("--replay-hands", choices=("all8", "tips", "palm"), default="all8",
                     help="--replay-demo: all8 = palm from wrist + knuckles, fingers to the recorded tips; tips = palm "
                          "fitted to the tips; palm = fingers closing on the recorded grasp flag")
+    ap.add_argument("--replay-shift", nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=("DX", "DY", "DZ"),
+                    help="--replay-demo: move the whole recorded hand (and its start) by this (m, base frame)")
+    ap.add_argument("--replay-grasp-shift", type=int, default=0, metavar="N",
+                    help="--replay-demo: the fingers (tips in the palm frame) as N frames later in the demo (N > 0: "
+                         "they close earlier), the palm unchanged")
     ap.add_argument("--start-demo", type=int, metavar="EP",
                     help="start as demo episode EP did: its hand, and its cube and tray unless --objects")
     ap.add_argument("--run", action="store_true", help="start running at once")
     ap.add_argument("--no-points", action="store_true", help="don't draw the object slots")
     ap.add_argument("--headless", action="store_true", help="no viewer or window: run --duration s and print a summary")
     ap.add_argument("--duration", type=float, default=20.0)
+    ap.add_argument("--frames", help="--headless: save --n-frames images over the run here (f<k>_t<s>.jpg, the "
+                                     "overview and the side camera side by side)")
+    ap.add_argument("--n-frames", type=int, default=8)
+    ap.add_argument("--frames-until", type=float, help="the last image's time (s; default: the end of the run)")
+    ap.add_argument("--frame-times", type=float, nargs="+", help="--frames at these times (s) instead of evenly")
+    ap.add_argument("--frames-side", action="store_true", help="--frames: add a side view at the cube's height")
+    ap.add_argument("--frames-targets", action="store_true",
+                    help="--frames: draw the target keypoints (where the replayed hand should be) as green dots")
     ap.add_argument("--log", help="save every tick (targets, tips, flange, metrics) to this .npz at the end")
     a = ap.parse_args()
 
@@ -109,7 +122,8 @@ def main():
     if a.objects:
         for k in range(2):
             objects[k] = dict(objects[k], xy=a.objects[3 * k:3 * k + 2], yaw=a.objects[3 * k + 2])
-    st = SimStation(conf, sim_conf={"objects": objects, "floating": not a.arm, "table": sc.get("table") or {}},
+    # the whole sim section (sim_s2r.yaml's hand servos, delay, stops, sticky_grasp reach the model), objects as above
+    st = SimStation(conf, sim_conf=dict(sc, objects=objects, floating=not a.arm, table=sc.get("table") or {}),
                     start_flange=home[:3], start_quat=home[3:])
     m, d = st.m, st.d
     z_table = float(st.info["z_table"])
@@ -136,6 +150,7 @@ def main():
         for f in e["frames"]:                                   # untracked frames: hold the last tracked one
             last = f if f is not None else last
             frames.append(last if last is not None else next(x for x in e["frames"] if x is not None))
+        frames = replay_correction(frames, a.replay_shift, a.replay_grasp_shift)
         conf["policy"]["replay"] = {"frames": frames, "grasp": e.get("grasp"), "hands": a.replay_hands}
         pol = ReplayPolicy(None, conf)
         cp = np.array([c for c in e["cube_path"] if c is not None])
@@ -271,7 +286,9 @@ def main():
             sys.exit("--start-demo needs sim.demo_starts")
         e = next(e for e in demos.eps if e["episode"] == a.start_demo)
         start0 = start_from_demo(e)
-        if not a.objects:                         # the demo's whole start: its cube and tray too
+        if a.replay_demo is not None:             # the replay's correction moves its start too
+            start0[:3] = list(np.add(start0[:3], a.replay_shift))
+        if not a.objects:                        # the demo's whole start: its cube and tray too
             objs0 = [[*e["cube"]["xy"], e["cube"]["yaw"]], [*e["tray"]["xy"], e["tray"]["yaw"]]]
             sh["objs"][:] = sum(objs0, [])
     sh["start"][:] = start0
@@ -386,9 +403,14 @@ def main():
                   f"all three {L['n_all']:.0f} of {len(demos.eps)}", flush=True)
         t_end = time.perf_counter()
         info = None
+        shots = (FrameShots(m, a.frames, a.n_frames, a.frames_until or a.duration - 0.3,
+                            d.xpos[st.obj_bodies[0]].copy(), times=a.frame_times, side=a.frames_side,
+                            targets=a.frames_targets) if a.frames else None)
         while t_run < a.duration - 1e-9:
             info, tips, pos, act = tick()
             s = status(info, tips, pos, act)
+            if shots is not None:
+                shots.maybe(d, t_run, target)
             if round(t_run, 1) % 1.0 < 1e-6:
                 report(s)
         summary(log, a, time.perf_counter() - t_end)
@@ -478,6 +500,59 @@ def main():
 
 
 OWNED_SHM = []          # the shared-memory block this process created
+
+
+class FrameShots:
+    """Images of a headless run, n evenly over [0.3 s, until] or at the given times: the overview camera and a
+    close-up of the cube's start position (a free camera looking at focus) side by side; side=True adds a view from
+    the side at the cube's height, targets=True draws the replay's target keypoints (where the recorded hand is) as
+    green dots."""
+
+    def __init__(self, m, out_dir, n, until, focus, size=(360, 480), times=None, side=False, targets=False):
+        import mujoco
+
+        self.out = Path(out_dir)
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.r = mujoco.Renderer(m, *size)
+        self.views = ["overview"]
+        for dist, az, el in [(0.55, -135.0, -25.0)] + ([(0.5, 180.0, -3.0)] if side else []):
+            c = mujoco.MjvCamera()
+            c.lookat[:] = focus
+            c.distance, c.azimuth, c.elevation = dist, az, el
+            self.views.append(c)
+        self.times = sorted(times) if times else list(np.round(np.linspace(0.3, until, n), 1))
+        self.targets, self.k = targets, 0
+
+    def maybe(self, d, t, target=None):
+        if self.k >= len(self.times) or t < self.times[self.k] - 1e-6:
+            return
+        from PIL import Image
+        from sim.runner import add_markers
+
+        imgs = []
+        for cam in self.views:
+            self.r.update_scene(d, camera=cam)
+            if self.targets and target is not None:
+                add_markers(self.r.scene, [(p, 0.007, (0.1, 0.9, 0.2, 0.9)) for p in np.asarray(target)])
+            imgs.append(self.r.render())
+        Image.fromarray(np.concatenate(imgs, axis=1)).save(self.out / f"f{self.k}_t{t:.1f}.jpg", quality=85)
+        self.k += 1
+
+
+def replay_correction(frames, shift, grasp_shift):
+    """A demo's frames (24 numbers: 5 tips, wrist, index/pinky knuckle) with the data-correction edits: the whole hand
+    moved by shift (m), and the tips at frame t taken from frame t + grasp_shift in the palm frame (wrist + knuckles),
+    so the fingers open and close earlier / later while the palm keeps its path."""
+    from imitate_common.transforms import wrist_frame
+
+    kp = np.asarray(frames, dtype=np.float64).reshape(len(frames), 8, 3)
+    if grasp_shift:
+        T = np.array([wrist_frame(k[5], k[6], k[7]) for k in kp])
+        local = np.einsum("tji,tkj->tki", T[:, :3, :3], kp[:, :5] - T[:, None, :3, 3])   # tips in each frame's palm
+        src = np.clip(np.arange(len(kp)) + grasp_shift, 0, len(kp) - 1)
+        kp[:, :5] = np.einsum("tij,tkj->tki", T[:, :3, :3], local[src]) + T[:, None, :3, 3]
+    kp += np.asarray(shift, dtype=np.float64)
+    return kp.reshape(len(kp), 24).tolist()
 
 
 def release_shm():

@@ -1,0 +1,4 @@
+# rendered frames and replay logs stay local (~500 MB); results, decisions and prompts are committed
+runs/**/frames/
+runs/**/*.jpg
+runs/**/logs/

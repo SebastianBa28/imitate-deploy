@@ -1,0 +1,9 @@
+# Data correction: the lab demos (sim_lab.yaml) replayed on the sim2real-fitted sim (sim_s2r.yaml), last in
+#   IMITATE_DEPLOY_OVERRIDES=config/sim_fp.yaml:config/sim_lab.yaml:config/sim_s2r.yaml:config/sim_s2r_lab.yaml
+# The lab demos are in the Dec 11 calibration's frame: their cubes start at z 0.0106 (median of 96), so the table is at
+# -0.018 = sim_s2r's calibrated plane, not sim_fp's -0.003 (fp_final's frame). Clearing sim_fp's table.z lets
+# tilt_from_calibration + offset_m (sim_s2r) set it.
+sim:
+  table: {z: null}
+policy:
+  table_z: -0.0215                  # the below-table metric: the s2r table at the table centre (-0.018 - 0.0035)

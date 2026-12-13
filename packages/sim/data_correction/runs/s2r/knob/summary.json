@@ -1,0 +1,36 @@
+{
+ "failed": [
+  0,
+  1,
+  2,
+  3,
+  6,
+  7,
+  11,
+  12,
+  16,
+  22,
+  23,
+  28,
+  33,
+  34,
+  42,
+  45,
+  47,
+  48,
+  51,
+  53
+ ],
+ "random_pairs": 5.767857142857144,
+ "oracle": 16,
+ "per_direction": {
+  "closes_too_early": 6,
+  "closes_too_late": 0,
+  "hand_too_high": 7,
+  "hand_too_low": 0,
+  "hand_behind_cube": 6,
+  "hand_beyond_cube": 0,
+  "hand_left_of_cube": 5,
+  "hand_right_of_cube": 3
+ }
+}

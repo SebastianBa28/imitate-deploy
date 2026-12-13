@@ -1,0 +1,11 @@
+{
+ "overrides": "config/sim_fp.yaml:config/sim_lab.yaml:config/sim_s2r.yaml:config/sim_s2r_lab.yaml",
+ "args": {
+  "out": "/home/zia-kr/Documents/ETH/RWR/Imitate/imitate_aria/packages/sim/data_correction/runs/s2r",
+  "episodes": "None",
+  "workers": "12",
+  "extra_s": "4.0",
+  "reach_cm": "5.0",
+  "lift_cm": "2.0"
+ }
+}
