@@ -95,7 +95,7 @@ nodes). No linter, formatter or tests are configured.
   - **preview**: the policy runs on the measured state; targets go to `/policy/action_hand|arm` and `/policy/debug`
     only. No arm controller needed. **start** (from idle/fault only; stop a preview first): every action also goes
     to `/right/hand/command` and `/right/arm/end_effector_pose_cmd`. **home**: hand to `hand.NEUTRAL`, arm to
-    `arm.home` (measured flange pose, 2026-12-10).
+    `arm.home` (measured flange pose, 2026-12-13).
   - Every action: hand clamped to the ROMs, arm target clipped to `arm.workspace`. **No step, speed or lead limit**
     (user's explicit choice, 2026-12: the hand is responsive and current-limited; the arm controller (MPC on the
     NUC) handles far targets). Don't add limits back without asking.
@@ -152,7 +152,9 @@ nodes). No linter, formatter or tests are configured.
   reads ahead), a hysteresis (`close_above` 0.6 / `open_below` 0.4; not `on`/`off`: YAML booleans) drives a grip ramp
   (`close_s` / `open_s`) between the `open` and `closed` postures (defaults: the sim's OPEN and "fist", 823f0e0,
   untested on the ORCA); `RobotHand.solve_palm` puts the palm on the predicted triangle (measured palm fed back holds
-  the flange exactly). `carry.trigger: grasp` = fully closed starts the carry phase. Metrics `grasp_p`, `grasp_on`,
+  the flange exactly). `carry.trigger: grasp` = fully closed starts the carry phase. `policy.grasp.pre_offset` (2026-12-13: palm stopped
+  ~1.5 cm toward +y of the cube): a base-frame target shift `offset_m` [0, −0.015, 0] fading in as p rises `from_p` →
+  `close_above` (hand open), 1 while closing, faded out over `fade_s` once closed (metric `pre_offset_mm`). Metrics `grasp_p`, `grasp_on`,
   `grip`; the phase message adds `hand open|closing|closed|opening`; the "Policy plan" overlay draws palm plans.
   Checked on the training machine (2026-12-11): deploy `PolicyCore` = imitate-il `metrics.load_predictor` (points
   0.000 mm, grasp probabilities < 3e-7; also an `IL_OBJ_ID` model), a kinematic closed loop (objects held still)
@@ -275,8 +277,8 @@ nodes). No linter, formatter or tests are configured.
   on recalibration unless `calibrate(force_wrist=True)`. The wrist motor's position reference shifts between
   power-ups/swaps: recalibrate after replugging. Check against the camera with a torque-off sweep (fit true vs
   reading). The current hand: true stops −56.5…+37 (= its `joint_roms.wrist`), held fixed at −37 (measured −35 at home).
-- **Franka**: pose at ~30 Hz. `arm.home` = `[0.3059, -0.0295, 0.3102, 0.8587, -0.0068, -0.5125, -0.0016]` (flange
-  pose re-read 2026-12-10 with the L bracket, wrist at −37; earlier homes are commented in `station.yaml`; the Desk
+- **Franka**: pose at ~30 Hz. `arm.home` = `[0.2337, -0.2556, 0.2872, 0.8861, -0.0289, -0.4627, -0.0]` (flange
+  pose re-read 2026-12-13 with the L bracket; earlier homes are commented in `station.yaml`; the Desk
   end-effector transform must stay cleared). `arm.workspace` x from 0.07 to include it.
   The NUC runs the MPC controller; a Reflex (`power_limit_violation`) can stop the arm while the pose still streams:
   check `robot_mode` first when the arm won't move.

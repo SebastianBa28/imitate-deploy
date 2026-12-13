@@ -1,0 +1,8 @@
+Copy the mesh files over. Copy redbull.obj and redbull_points.npy into packages/deploy/config/meshes/ on control-fp, next to cube.obj and tray.obj.
+Change the vision section of station.yaml (lines 76–86). If the can replaces the Rubik’s cube and the tray stays:
+
+
+prompts: [“red bull can”, “cardboard box”]
+n_points: [200, 300]
+fp:
+objects: [redbull, tray]

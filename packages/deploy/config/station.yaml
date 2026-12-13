@@ -11,10 +11,14 @@ arm:
   # the box only clips the FLANGE target; the L bracket hangs ~19-24 cm below the flange, so z 0.05 lets it reach the table
   workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
   # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Read from /right/arm/end_effector_pose at the
-  # robot 2026-12-10 (L bracket); arm joints [2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4] deg; ORCA wrist measured
-  # -35.0 deg (commanded policy.retarget.wrist_deg -37.0).
-  home: [0.3059, -0.0295, 0.3102, 0.8587, -0.0068, -0.5125, -0.0016]
-  # previous: 2026-12-10, wrist -37.0:       [0.2201, -0.1864, 0.2463, 0.928, -0.0098, -0.3687, -0.0521]
+  # robot 2026-12-13 15:40 (L bracket); arm joints [-23.9, -6.9, -14.9, -146.6, -30.6, 90.2, -19.7] deg; ORCA wrist
+  # measured -36.8 deg (commanded policy.retarget.wrist_deg -37.0).
+  home: [0.2337, -0.2556, 0.2872, 0.8861, -0.0289, -0.4627, -0.0]
+  # previous: 2026-12-13 (joints [-18.4, 1.1, -15.5, -158.0, -7.8, 156.1, -24.8], wrist not read):
+  #                                          [0.3217, -0.2104, 0.2066, 0.9991, -0.016, -0.0367, 0.0121]
+  # previous: 2026-12-10 (joints [2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4], wrist measured -35.0):
+  #                                          [0.3059, -0.0295, 0.3102, 0.8587, -0.0068, -0.5125, -0.0016]
+  #           2026-12-10, wrist -37.0:       [0.2201, -0.1864, 0.2463, 0.928, -0.0098, -0.3687, -0.0521]
   #           2026-12-10 16:40, wrist -37.0: [0.2972, -0.0262, 0.3674, 0.9212, -0.0078, -0.3876, 0.0323]
   #           2026-12-09, wrist -9.1:        [0.2079, -0.0177, 0.3763, 0.993, -0.0388, -0.0864, 0.0708]
   stale_s: 0.2                      # policy stops if the arm pose is older than this
@@ -166,12 +170,12 @@ policy:
     cross: 3                        # player: a new plan blended in over 3 ticks
     window_s: 0.5                   # ensemble: chunks younger than this are blended (plan time: x time_scale real s)
     k: 0.5                         # ensemble: weight exp(-k * age in plan steps)
-    lookahead_s: 0.8                # ensemble: target time ahead of now (real s; below one plan step, dt * time_scale,
+    lookahead_s: 0.0                # ensemble: target time ahead of now (real s; below one plan step, dt * time_scale,
                                     # the target lies between the measured keypoints and the first step)
-    replan_every: 1               # ensemble: a new chunk every N plan steps (N x time_scale ticks); in between, the chunks
+    replan_every: 10               # ensemble: a new chunk every N plan steps (N x time_scale ticks); in between, the chunks
                                     # already predicted (the history still records every tick)
     ramp_s: 0.0                     # ensemble: a new chunk fades in over this (plan time; 0 = at once)
-    time_scale: 1.0                 # ensemble: plans played this many times slower (each step lasts dt * time_scale),
+    time_scale: 3.0                 # ensemble: plans played this many times slower (each step lasts dt * time_scale),
                                     # interpolated from the measured keypoints; 1 = training speed
   safety:
     tip_floor_z: -0.005             # fingertip targets at least this high (base frame z, m): the table is at about
@@ -180,16 +184,25 @@ policy:
     close_above: 0.6                # start closing when the flag's probability at this tick reaches this ...
     open_below: 0.4                 # ... and opening when it falls to this (hysteresis)
     lead_steps: 0                   # read the flag this many plan steps ahead (finger latency)
-    close_s: 3.0                    # open -> closed over this time (the sim's scripted grasp)
-    open_s: 0.05
-    open:                           # joint degrees, missing joints = hand.NEUTRAL_DEG (the sim's OPEN, 823f0e0)
-      {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 0, thumb_dip: 0, index_abd: 0, index_mcp: 0, index_pip: 0,
-       middle_abd: 0, middle_mcp: 0, middle_pip: 0, ring_abd: 0, ring_mcp: 0, ring_pip: 0,
-       pinky_abd: 0, pinky_mcp: 0, pinky_pip: 0}
-    closed:                         # the sim's "fist" (its CLOSED; scripted_pick.py also tried wrap / pinch)
-      {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 70, thumb_dip: 70, index_abd: 0, index_mcp: 90, index_pip: 90,
-       middle_abd: 0, middle_mcp: 90, middle_pip: 90, ring_abd: 0, ring_mcp: 90, ring_pip: 90,
-       pinky_abd: 0, pinky_mcp: 90, pinky_pip: 90}
+    close_s: 0.1                    # open -> closed over this time (the sim's scripted grasp)
+    open_s: 1.0
+    pre_offset:                     # shift the target (base frame, m) just before the grasp, then let it go: weight
+                                    # 0 -> 1 as the flag's p rises from_p -> close_above (hand open), held while
+                                    # closing, faded out over fade_s once closed. 2026-12-13: the palm stopped ~1.5 cm
+                                    # toward +y of the cube before grasping
+      offset_m: [0.0, 0.0, 0.0]
+      from_p: 0.0
+      fade_s: 0.0
+    open:                           # joint degrees, missing joints = hand.NEUTRAL_DEG (read off the ORCA 2026-12-13;
+                                    # was the sim's OPEN, 823f0e0: all 0 except thumb_abd 30)
+      {thumb_cmc: -27, thumb_abd: 28, thumb_mcp: 25, thumb_dip: 11, index_abd: 17, index_mcp: 8, index_pip: -7,
+       middle_abd: 3, middle_mcp: 8, middle_pip: 0, ring_abd: -19, ring_mcp: 9, ring_pip: 1,
+       pinky_abd: -28, pinky_mcp: 9, pinky_pip: 3}
+    closed:                         # read off the ORCA 2026-12-13 (was the sim's "fist": abd 0, thumb_abd 30,
+                                    # thumb mcp/dip 70, finger mcp/pip 90)
+      {thumb_cmc: 18, thumb_abd: -14, thumb_mcp: 12, thumb_dip: 9, index_abd: 25, index_mcp: 84, index_pip: 13,
+       middle_abd: 3, middle_mcp: 54, middle_pip: 47, ring_abd: -23, ring_mcp: 61, ring_pip: 32,
+       pinky_abd: -26, pinky_mcp: 83, pinky_pip: 17}
   carry:                            # pre-grasp detection (shown as "phase: ..." and metric policy.pregrasp)
     trigger: pregrasp               # pregrasp = the detector below; grasp = the policy's grasp flag (hand closed)
     attach: false                   # true: once pre-grasp is seen, the cube points move with the palm until released

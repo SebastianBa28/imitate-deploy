@@ -35,6 +35,9 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
                       decides closing vs opening, and a grip value ramps 0..1 over close_s / open_s between the
                       open and closed postures (policy.grasp). The flag is the training data's: 1 from the closing
                       onset to the last frame before the opening starts (imitate-data grasp_source: hand).
+                      policy.grasp.pre_offset: a fixed base-frame shift of the target that fades in as the flag's
+                      probability rises from from_p to close_above (hand fully open), is held while closing and fades
+                      out over fade_s once the hand is closed (corrects a constant palm-to-cube error at the grasp).
   grasp phases      = policy.carry: a pre-grasp detector on the cube points (fingertip centre within
                       pregrasp_centre_m of the cube centre and >= 3 tips within pregrasp_surface_m of its surface,
                       for pregrasp_ticks ticks; as in the closed-loop tests). attach: true = from then on the cube
@@ -180,6 +183,13 @@ class PointTrackPolicy(Policy):
         self.q_open = _posture(gp.get("open"), hand.NEUTRAL_RAD)
         self.q_closed = _posture(gp.get("closed"), hand.NEUTRAL_RAD)
         self.g_closing, self.grip, self.grasp_p = False, 0.0, 0.0
+        po = gp.get("pre_offset") or {}
+        self.pre_offset = np.asarray(po.get("offset_m", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+        self.pre_from = float(po.get("from_p", 0.2))
+        self.pre_fade_s = float(po.get("fade_s", 0.5))
+        if not 0.0 <= self.pre_from < self.g_on:
+            raise ValueError(f"policy.grasp.pre_offset.from_p {self.pre_from}: must be in [0, close_above)")
+        self.pre_w, self.pre_was_closing = 0.0, False
         self.state_input = gp.get("state_input", "command")
         if self.state_input not in ("command", "unknown"):
             raise ValueError(f"policy.grasp.state_input {self.state_input!r}: command or unknown")
@@ -320,6 +330,7 @@ class PointTrackPolicy(Policy):
         self.grasp_player.reset()
         self.grasp_ensembler.reset()
         self.g_closing, self.grip, self.grasp_p = False, 0.0, 0.0
+        self.pre_w, self.pre_was_closing = 0.0, False
         self.done_player.reset()
         self.done_ensembler.reset()
         self.done_p, self.done_count, self.done_plan = 0.0, 0, None
@@ -404,7 +415,8 @@ class PointTrackPolicy(Policy):
                 self.ensembler.add(obs.t, chunk, self.dt, start=kp_base[self.idx],
                                    scale=self.time_scale)
                 self.last_chunk = chunk
-            tau = obs.t + self.lookahead
+            tau = obs.t
+            #tau = obs.t + self.lookahead
             target = self.ensembler.query(tau, now=obs.t)
             if target is None:                  # past the end of every chunk (replan_every too long): hold its end
                 target = self.last_chunk[-1]
@@ -430,6 +442,9 @@ class PointTrackPolicy(Policy):
             spread = 0.0
         if g_now is not None:
             self._grasp_update(float(np.asarray(g_now).reshape(-1)[0]))
+            self._pre_offset_update()
+            if self.pre_w > 0.0:
+                target = np.asarray(target, dtype=np.float64) + self.pre_w * self.pre_offset
         if d_now is not None:
             self._done_update(float(np.asarray(d_now).reshape(-1)[0]))
         target = self._floor(target)
@@ -458,7 +473,8 @@ class PointTrackPolicy(Policy):
                                                for k in np.unique(self.obj_id_slots)])}
         self.note = phase
         if self.grasp:
-            self.debug.update(grasp_p=self.grasp_p, grasp_on=float(self.g_closing), grip=self.grip)
+            self.debug.update(grasp_p=self.grasp_p, grasp_on=float(self.g_closing), grip=self.grip,
+                              pre_offset_w=self.pre_w)
             if self.grasp_plan is not None:
                 self.debug["grasp_plan"] = self.grasp_plan
             self.note = f"{phase}, hand {self._grasp_state()}"
@@ -473,7 +489,8 @@ class PointTrackPolicy(Policy):
                 "attached": float(self.attached is not None),
                 "target_move_mm": float(np.linalg.norm(target[:5] - kp_base[self.idx][:5], axis=1).max() * 1e3)}
         if self.grasp:
-            info.update({"grasp_p": self.grasp_p, "grasp_on": float(self.g_closing), "grip": self.grip})
+            info.update({"grasp_p": self.grasp_p, "grasp_on": float(self.g_closing), "grip": self.grip,
+                         "pre_offset_mm": float(1e3 * self.pre_w * np.linalg.norm(self.pre_offset))})
             if getattr(self.core, "grasp_input", False):
                 info["grasp_state_in"] = float(self.grasp_state_in())
         if self.has_done:
@@ -490,6 +507,20 @@ class PointTrackPolicy(Policy):
         rate = self.dt / self.g_close_s if self.g_closing else -self.dt / self.g_open_s
         g = self.grip + rate
         self.grip = 1.0 if g > 1.0 - 1e-9 else 0.0 if g < 1e-9 else float(g)   # exact ends (0.1 * 10 != 1.0)
+
+    def _pre_offset_update(self):
+        """Weight 0..1 of policy.grasp.pre_offset: hand fully open -> follows the flag's probability from from_p
+        (0) to close_above (1); closing (and the onset tick) -> 1; then closed -> fades out over fade_s; opening -> 0."""
+        if not self.g_closing:
+            if self.grip <= 0.0:
+                self.pre_w = float(np.clip((self.grasp_p - self.pre_from) / (self.g_on - self.pre_from), 0.0, 1.0))
+            else:
+                self.pre_w = 0.0
+        elif self.grip < 1.0 or not self.pre_was_closing:
+            self.pre_w = 1.0
+        else:
+            self.pre_w = max(0.0, self.pre_w - self.dt / self.pre_fade_s) if self.pre_fade_s > 0 else 0.0
+        self.pre_was_closing = self.g_closing
 
     def grasp_state_in(self):
         """The grasp state fed to grasp_input models: 1 closing/closed, 0 open/opening (the training label: 1 from
