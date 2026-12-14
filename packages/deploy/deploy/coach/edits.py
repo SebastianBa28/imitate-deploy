@@ -24,6 +24,8 @@ class EditSpec:
     unit: str = ""
     scale: float = 1.0          # value * scale = what the VLM reads (e.g. metres -> cm)
     meaning: str = ""
+    sign: float = 1.0           # -1: the proposal's direction is applied the other way round (and shown to the
+                                # model in its own direction): for a parameter the model keeps correcting backwards
 
 
 class EditSpace:
@@ -32,9 +34,10 @@ class EditSpace:
         specs = {}
         for name, e in (conf.get("edits") or {}).items():
             specs[name] = EditSpec(name, float(e["step"]), float(e["lo"]), float(e["hi"]), int(e.get("max_steps", 1)),
-                                   e.get("unit", ""), float(e.get("scale", 1.0)), e.get("meaning", ""))
-            if not specs[name].lo < specs[name].hi or specs[name].step <= 0:
-                raise ValueError(f"edit {name}: need lo < hi and step > 0")
+                                   e.get("unit", ""), float(e.get("scale", 1.0)), e.get("meaning", ""),
+                                   float(e.get("sign", 1.0)))
+            if not specs[name].lo < specs[name].hi or specs[name].step <= 0 or specs[name].sign not in (1.0, -1.0):
+                raise ValueError(f"edit {name}: need lo < hi, step > 0 and sign 1 or -1")
         self.specs = specs
         self.enabled = list(conf.get("enabled") or specs)
         unknown = [n for n in self.enabled if n not in specs]
@@ -49,7 +52,7 @@ class EditSpace:
         for n in self.enabled:
             s = self.specs[n]
             o = 0.0 if origin is None else origin[n]
-            f = lambda v: f"{(v - o) * s.scale:+.3g}{s.unit}"  # noqa: E731
+            f = lambda v: f"{(v - o) * s.scale * s.sign + 0.0:+.3g}{s.unit}"  # noqa: E731
             # relative: no range either (an asymmetric one would hint at the perturbation's direction)
             lim = (f"allowed range [{f(s.lo)}, {f(s.hi)}]" if origin is None else
                    "the validator rejects values past the robot's limits")
@@ -61,7 +64,7 @@ class EditSpace:
     def apply(self, params, edit):
         s = self.specs[edit["param"]]
         new = dict(params)
-        new[s.param] = round(params[s.param] + int(edit["steps"]) * s.step, 9)
+        new[s.param] = round(params[s.param] + s.sign * int(edit["steps"]) * s.step, 9)
         return new
 
 
@@ -108,7 +111,8 @@ def validate(space, params, proposal, tried, n_frames=None):
     for t in tried:
         if all(abs(new[n] - t.get(n, float("nan"))) < 1e-6 for n in space.enabled):
             return Verdict(False, f"{name} -> {new[name]:.4g}: these settings were already run in this case")
-    return Verdict(True, f"{name} {params[name]:.4g} -> {new[name]:.4g} ({k:+d} steps)", new)
+    flipped = " applied with the opposite sign" if s.sign < 0 else ""
+    return Verdict(True, f"{name} {params[name]:.4g} -> {new[name]:.4g} ({k:+d} steps{flipped})", new)
 
 
 def fixed_order_proposal(order, slot):

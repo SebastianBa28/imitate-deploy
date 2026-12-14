@@ -197,13 +197,14 @@ policy:
     lead_steps: 0                   # read the flag this many plan steps ahead (finger latency)
     close_s: 0.5                    # open -> closed over this time (the sim's scripted grasp)
     open_s: 0.5
-    pre_offset:                     # shift the target (base frame, m) just before the grasp, then let it go: weight
-                                    # 0 -> 1 as the flag's p rises from_p -> close_above (hand open), held while
-                                    # closing, faded out over fade_s once closed. 2026-12-13: the palm stopped ~1.5 cm
-                                    # toward +y of the cube before grasping
+    pre_offset:                     # shift the palm target (base frame, m) for the whole approach: fades in over
+                                    # in_s from Start, stays while the hand closes, fades out over fade_s once the
+                                    # hand is closed and stays off until the next Start. (Until 2026-12-14 it followed
+                                    # the grasp probability and vanished the moment the hand was closed: on for ~0.5 s,
+                                    # too short for the arm to follow.) 2026-12-13: the palm stopped ~1.5 cm toward +y
       offset_m: [0.0, 0.0, 0.0]
-      from_p: 0.0
-      fade_s: 0.0
+      in_s: 1.0
+      fade_s: 1.0                   # gone this long after the hand has closed (keep <= 1 s)
     open:                           # joint degrees, missing joints = hand.NEUTRAL_DEG (read off the ORCA 2026-12-13;
                                     # was the sim's OPEN, 823f0e0: all 0 except thumb_abd 30)
       {thumb_cmc: -27, thumb_abd: 28, thumb_mcp: 25, thumb_dip: 11, index_abd: 17, index_mcp: 8, index_pip: -7,

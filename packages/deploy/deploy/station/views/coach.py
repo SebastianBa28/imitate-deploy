@@ -1,7 +1,7 @@
 """VLM coach card: runs the optional AI recovery experiment (Task X brief, slides 8-9) from the station GUI.
 
 Flow per case: New case (method vlm | fixed, start settings sent to the policy) -> Home, Start as usual -> frames are
-captured automatically while Running (every capture.auto_s, at the grasp onset, 2 s after the run ends; Capture frame
+captured automatically while Running (every capture.auto_s, capture.grasp_delay_s after the grasp onset, 2 s after the run ends; Capture frame
 adds one by hand) -> mark the outcome -> failed: Propose correction (vlm: the frames go to the model; fixed: the next
 edit of baseline_order) -> the validated edit is sent to policy_node ("set {json}") -> reset the scene to the same
 layout, Home, Start -> ... Logs: runs/vlm/<case>/<method>/ (deploy/coach/session.py). Config: config/vlm_coach.yaml
@@ -62,6 +62,9 @@ class CoachDock(StationCard):
         cams = ctx.cameras
         self.cam = (self.conf.get("capture") or {}).get("camera") or (cams[0] if cams else None)
         self.auto_s = float((self.conf.get("capture") or {}).get("auto_s", 1.0))
+        # the grasp frame: this long after the hand starts closing (0 = at the onset itself, hand still open)
+        self.grasp_delay_s = float((self.conf.get("capture") or {}).get("grasp_delay_s", 1.0))
+        self.grasp_due = None
 
         g = QGridLayout()
         g.setHorizontalSpacing(12)
@@ -285,6 +288,7 @@ class CoachDock(StationCard):
         armed = c is not None and not c["done"] and len(c["attempts"]) < c["attempt"]
         if status == "running" and self.prev_status != "running":
             self.run_t0, self.run_s, self.end_due, self.prev_grasp_on = now, None, None, False
+            self.grasp_due = None
             if armed and self.auto.isChecked():
                 self.capture("start")
                 self.last_auto = now
@@ -293,12 +297,16 @@ class CoachDock(StationCard):
             self.end_due = now + END_DELAY_S if armed else None
         if status == "running" and armed and self.auto.isChecked():
             _, on = self._hand_state()
-            if on and not self.prev_grasp_on:
-                self.capture("onset")
+            if on and not self.prev_grasp_on and self.grasp_due is None:
+                self.grasp_due = now + self.grasp_delay_s
             self.prev_grasp_on = on
             if now - self.last_auto >= self.auto_s:
                 self.last_auto = now
                 self.capture("auto")
+        if self.grasp_due is not None and now >= self.grasp_due:     # also if the run ended in between
+            self.grasp_due = None
+            if armed:
+                self.capture("grasp" if self.grasp_delay_s > 0 else "onset")
         if self.end_due is not None and now >= self.end_due:
             self.end_due = None
             if armed:

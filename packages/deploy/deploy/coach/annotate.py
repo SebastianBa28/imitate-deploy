@@ -3,6 +3,12 @@ zoomed crop around the cube (no ROS, no Qt; OpenCV only).
 
 The axes are what lets the model answer in the robot's frame: from the cube centre, a 3 cm arrow along base +y
 (magenta, "+y 3cm") and one along +z (cyan, "+z"). pre_offset_y > 0 moves the palm toward the +y arrow's tip.
+
+One oblique camera cannot tell height from depth: both stations cameras look 60-65 % along base y, so a palm that is
+off in y (farther from the camera) looks "higher" in the image, and the model called it a z error (2026-12-14). So the
+palm's height and its lateral position are drawn apart: a thin white line from the palm centre straight down (base z)
+to the cube centre's height, ending in a white square (the palm's "shadow"), and a thin white line from the cube
+centre to that square. Drop line = height above the cube centre; cube cross -> square = lateral error.
 """
 import cv2
 import numpy as np
@@ -39,7 +45,7 @@ def annotate(rgb, cam, data, header="", crop_px=320):
     H, W = img.shape[:2]
     sx, sy = W / cam.size[0], H / cam.size[1]
     thick = max(2, int(round(W / 400)))
-    cube_c, cube_uv = None, None
+    cube_c, cube_uv, palm_c = None, None, None
     obj = data.get("objects")
     if obj is not None:
         xyz, ids = np.asarray(obj[2], np.float64), np.asarray(obj[3])
@@ -63,12 +69,23 @@ def annotate(rgb, cam, data, header="", crop_px=320):
         tri = uv[5:8]
         if np.isfinite(tri).all():
             cv2.polylines(img, [np.round(tri).astype(np.int32)], True, PALM, thick, cv2.LINE_AA)
-            pc = _uv(cam, kp[5:8].mean(0), sx, sy)[0]
+            palm_c = kp[5:8].mean(0)
+            pc = _uv(cam, palm_c, sx, sy)[0]
             if np.isfinite(pc).all():
                 cv2.circle(img, _pt(pc), 3 * thick, PALM, thick, cv2.LINE_AA)
         for u in uv[:5]:
             if np.isfinite(u).all():
                 cv2.circle(img, _pt(u), 2 * thick, TIPS, -1, cv2.LINE_AA)
+    if cube_c is not None and palm_c is not None:
+        shadow = np.array([palm_c[0], palm_c[1], cube_c[2]])     # straight below/above the palm, at the cube's height
+        uv = _uv(cam, [palm_c, shadow, cube_c], sx, sy)
+        if np.isfinite(uv).all():
+            t = max(1, thick // 2)
+            cv2.line(img, _pt(uv[0]), _pt(uv[1]), PALM, t, cv2.LINE_AA)          # height
+            cv2.line(img, _pt(uv[2]), _pt(uv[1]), PALM, t, cv2.LINE_AA)          # lateral error
+            r = 2 * thick
+            cv2.rectangle(img, (_pt(uv[1])[0] - r, _pt(uv[1])[1] - r), (_pt(uv[1])[0] + r, _pt(uv[1])[1] + r), PALM, -1)
+            cv2.rectangle(img, (_pt(uv[1])[0] - r, _pt(uv[1])[1] - r), (_pt(uv[1])[0] + r, _pt(uv[1])[1] + r), (0, 0, 0), 1)
     if cube_c is not None:
         _arrow(img, cam, cube_c, np.array([0, AXIS_M, 0]), AX_Y, "+y 3cm", sx, sy, thick)
         _arrow(img, cam, cube_c, np.array([0, 0, AXIS_M]), AX_Z, "+z", sx, sy, thick)

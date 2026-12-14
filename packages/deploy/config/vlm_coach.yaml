@@ -10,24 +10,28 @@ task: >-
 # model reads them. lo/hi are absolute limits; max_steps = the largest |steps| in one edit.
 edits:
   pre_offset_y:
-    step: 0.005                       # 0.5 cm
-    lo: -0.03
-    hi: 0.03
+    step: 0.025                       # 0.5 cm
+    lo: -0.08
+    hi: 0.08
     max_steps: 4                      # at most 2 cm in one edit
     scale: 100
     unit: " cm"
+    sign: -1
     meaning: >-
-      Shifts the palm along base y just before and during the grasp (fades in as the grasp approaches). Positive =
+      Shifts the palm along base y for the whole approach and the grasp (removed within 1 s after the hand closes). Positive =
       toward the tip of the magenta +y arrow. If the palm centre stops on the +y side of the cube, use negative steps.
   pre_offset_z:
-    step: 0.003                       # 3 mm
-    lo: -0.015
-    hi: 0.015
+    step: 0.010                      # 3 mm
+    lo: -0.025
+    hi: 0.025
     max_steps: 3
     scale: 1000
     unit: " mm"
+    sign: -1                        # 2026-12-14: the model kept asking for lower when the palm had to go higher; its
+                                    # steps are applied the other way round (-1 step = up one step). session.json and the
+                                    # GUI show the real value; the model reads it in its own direction
     meaning: >-
-      Shifts the palm along base z (up) just before and during the grasp. Positive = higher. Fingers closing above
+      Shifts the palm along base z (up) for the whole approach and the grasp. Positive = higher. Fingers closing above
       the cube or on its top: negative; fingers or palm hitting the table: positive.
   close_above:
     step: 0.1
@@ -38,7 +42,7 @@ edits:
       Grasp threshold: the hand starts closing when the policy's grasp probability reaches it. Lower = closes
       earlier / more readily. Use negative steps when the hand reaches the cube but never closes.
 
-enabled: [pre_offset_y]              # start with one parameter; later [pre_offset_y, pre_offset_z, close_above]
+enabled: [pre_offset_y, pre_offset_z]   # later also close_above
 
 budget: 2                             # corrections per case after the initial run (brief: at most 2)
 decision_timeout_s: 30                # per decision (brief); a timeout uses the slot
@@ -47,6 +51,8 @@ max_crops: 3                          # zoomed crops around the cube, on the fra
 capture:
   camera: null                        # null = the first colour camera in cameras.use
   auto_s: 1.0                         # auto-capture period while Running
+  grasp_delay_s: 1.0                  # the grasp frame is taken this long after the hand starts closing (close_s is
+                                      # 0.5 s: by then the hand is closed, on the cube or not); 0 = at the onset
 reference_dir: null                   # e.g. runs/vlm/reference: frames of one successful nominal run (frozen)
 max_reference: 3
 

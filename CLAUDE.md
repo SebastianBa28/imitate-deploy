@@ -153,8 +153,10 @@ nodes). No linter, formatter or tests are configured.
   (`close_s` / `open_s`) between the `open` and `closed` postures (defaults: the sim's OPEN and "fist", 823f0e0,
   untested on the ORCA); `RobotHand.solve_palm` puts the palm on the predicted triangle (measured palm fed back holds
   the flange exactly). `carry.trigger: grasp` = fully closed starts the carry phase. `policy.grasp.pre_offset` (2026-12-13: palm stopped
-  ~1.5 cm toward +y of the cube): a base-frame target shift `offset_m` [0, −0.015, 0] fading in as p rises `from_p` →
-  `close_above` (hand open), 1 while closing, faded out over `fade_s` once closed (metric `pre_offset_mm`). Metrics `grasp_p`, `grasp_on`,
+  ~1.5 cm toward +y of the cube): a base-frame target shift `offset_m` [0, −0.015, 0], since 2026-12-14 on for the whole approach
+  (fades in over `in_s` from Start), held while closing, faded out over `fade_s` (1 s) once closed and off until the next
+  Start (before: it followed the grasp probability and vanished when closed, ~0.5 s, too short for the arm to follow;
+  metric `pre_offset_mm`). Metrics `grasp_p`, `grasp_on`,
   `grip`; the phase message adds `hand open|closing|closed|opening`; the "Policy plan" overlay draws palm plans.
   Checked on the training machine (2026-12-11): deploy `PolicyCore` = imitate-il `metrics.load_predictor` (points
   0.000 mm, grasp probabilities < 3e-7; also an `IL_OBJ_ID` model), a kinematic closed loop (objects held still)

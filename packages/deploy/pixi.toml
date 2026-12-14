@@ -18,6 +18,10 @@ scripts = ["config/station_env.sh"]   # sets ROBOT_NET_IP for config/fastdds.xml
 # large camera frames need a bigger shared-memory segment than Fast DDS's default (see the file)
 FASTRTPS_DEFAULT_PROFILES_FILE = "$PIXI_PROJECT_ROOT/config/fastdds.xml"
 FASTDDS_DEFAULT_PROFILES_FILE = "$PIXI_PROJECT_ROOT/config/fastdds.xml"
+# Pin Fast DDS: the profile above (shared memory for the camera images) only exists there. With
+# RMW_IMPLEMENTATION=rmw_cyclonedds_cpp left over in the shell (2026-12-14) the images went out as UDP multicast on
+# the robot network, 115 MB/s, and the Franka stopped with a communication_constraints_violation reflex.
+RMW_IMPLEMENTATION = "rmw_fastrtps_cpp"
 
 [dependencies]
 python = "3.12.*"

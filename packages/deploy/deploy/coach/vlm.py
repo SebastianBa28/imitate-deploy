@@ -25,7 +25,13 @@ How to read the frames (drawn on every image):
 - orange dots and cross: the tracked cube (the cross is its centre); blue dots: the tray
 - white triangle and circle: the robot palm (wrist and two knuckles) and its centre; yellow dots: the fingertips
 - magenta arrow "+y 3cm": the robot base +y direction, 3 cm long, drawn from the cube centre: use it as the ruler and \
-the direction for lateral errors; cyan arrow "+z": up
+the direction for lateral errors; cyan arrow "+z": up, also 3 cm
+- white square: the point straight below the palm centre, at the height of the cube centre (the palm's shadow). \
+The thin white line from the palm circle down to the square is the palm's HEIGHT above the cube centre: compare its \
+length with the cyan arrow. The thin white line from the orange cross to the square is the LATERAL error: compare its \
+direction and length with the magenta arrow (along the arrow = a y error; across it = an error no edit can fix)
+- the camera looks at the table at an angle, so "higher in the image" is not "higher above the table": something \
+farther from the camera also appears higher. Judge height only from the drop line, lateral error only from the square
 - some frames come with a zoomed crop around the cube
 The tracked cube points may be a few millimetres off the real cube; trust the real cube in the image when they differ.
 

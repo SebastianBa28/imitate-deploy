@@ -20,7 +20,7 @@ from deploy.coach import vlm
 from deploy.coach.annotate import downscale
 from deploy.coach.edits import EditSpace, fixed_order_proposal, validate
 
-KEY_WHY = ("start", "onset", "manual", "end")
+KEY_WHY = ("start", "onset", "grasp", "manual", "end")   # grasp = capture.grasp_delay_s after the onset
 
 
 def _now():
@@ -103,7 +103,7 @@ class CoachSession:
                 idx = np.linspace(0, len(rest) - 1, min(n, len(rest))).round().astype(int)
                 keys += [rest[i] for i in sorted(set(idx))]
             pick = sorted(keys, key=lambda f: f["t"])
-        onset = next((f["t"] for f in pick if f["why"] == "onset"), None)
+        onset = next((f["t"] for f in pick if f["why"] in ("onset", "grasp")), None)
         cand = [f for f in pick if f["crop"] and (f["t"] <= onset if onset is not None else f["why"] == "manual")]
         crops = {f["path"] for f in cand[-mc:]} if mc > 0 else set()
         return [{**f, "use_crop": f["path"] in crops} for f in pick]
@@ -133,7 +133,7 @@ class CoachSession:
         an invalid proposal on it is listed too, so the model does not repeat it)."""
         out = []
         for a in self.case["attempts"]:
-            line = (f"- attempt {a['attempt']}: settings {self._fmt(a['params'], self.case['start_params'])} "
+            line = (f"- attempt {a['attempt']}: settings {self._fmt(a['params'], self.case['start_params'], model=True)} "
                     f"(relative to the start), outcome {a['outcome']}")
             for d in self.case["decisions"]:
                 if d["after_attempt"] == a["attempt"]:
@@ -142,10 +142,13 @@ class CoachSession:
             out.append(line)
         return out
 
-    def _fmt(self, p, origin=None):
+    def _fmt(self, p, origin=None, model=False):
+        """Settings as text. model=True: in the model's own direction (EditSpec.sign), so the history it reads
+        matches what it proposed; otherwise the real values (GUI, logs)."""
         o = origin or {}
-        return ", ".join(f"{n}={(p[n] - o.get(n, 0.0)) * self.space.specs[n].scale:+.3g}{self.space.specs[n].unit}"
-                         for n in self.space.enabled)
+        sg = lambda n: self.space.specs[n].sign if model else 1.0  # noqa: E731
+        return ", ".join(f"{n}={(p[n] - o.get(n, 0.0)) * self.space.specs[n].scale * sg(n) + 0.0:+.3g}"
+                         f"{self.space.specs[n].unit}" for n in self.space.enabled)
 
     def _reference(self):
         ref = self.conf.get("reference_dir")
