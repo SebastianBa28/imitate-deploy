@@ -53,8 +53,10 @@ max_reference: 3
 vlm:
   provider: anthropic                 # anthropic | openai | fake (offline plumbing test)
   model: claude-sonnet-5-5            # any image-capable model of the provider
-  max_tokens: 1500
-  temperature: 0.0
+  max_tokens: 8000                    # includes the model's thinking: 1500 can cut the answer off before the JSON
+  # temperature: not sent. claude-sonnet-5-5 answers 400 "`temperature` is deprecated for this model"; set it only
+  # for a model that still takes it (the openai provider sends 0.0 unless set)
+  effort: low                         # thinking depth (low | medium | high): higher is slower (decision_timeout_s)
   max_side: 1024                      # full frames are downscaled to this before sending
 
 # Baseline (method "fixed"): the same edits and budget, chosen blindly in this predeclared order (one per slot).

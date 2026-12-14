@@ -10,8 +10,8 @@ and FoundationPose itself at $FP_ROOT (<repo>/third_party/FoundationPose, weight
   there. Symmetric objects (an untextured cube: 24 orientations, the tray: 2) are turned so the mesh's z axis points
   up (canonical_pose), so the slots stay on the same faces from one registration to the next. Every camera's
   tracker starts from that pose, carried through the calibration.
-- update(frames): each camera tracks each object (one estimator per object, its tracking state `pose_last` swapped
-  per camera). fit = the share of the object rendered at the pose that the camera's depth confirms (within
+- update(frames): each camera tracks each object (its refiner state `last` kept per camera and object; track_iter
+  iterations, an object with track_every n only every n-th frame). fit = the share of the object rendered at the pose that the camera's depth confirms (within
   fit_tol_m); cameras with fit >= fit_min that agree are averaged (weighted by fit), otherwise the best camera wins;
   cameras not used restart from the fused pose.
 - output(): the slots (config/meshes/<name>_points.npy, mesh frame, from tools/sample_mesh_points.py) moved by the
@@ -128,7 +128,8 @@ def canonical_pose(P_base, syms, prev=None, up_tol=0.05):
 # --- tracker ---------------------------------------------------------------------------------------------------
 class FoundationPoseTracker:
     def __init__(self, cams, segmenter, prompts, objects, n_points, mesh_dir="config/meshes", reg_iter=5, track_iter=2,
-                 fit_tol_m=0.015, fit_min=0.5, agree_mm=15.0, agree_deg=10.0, drop_weak=False, debug_dir=None, log=print):
+                 fit_tol_m=0.015, fit_min=0.5, agree_mm=15.0, agree_deg=10.0, drop_weak=False, debug_dir=None, log=print,
+                 track_every=1):
         import torch
         import trimesh
 
@@ -139,7 +140,16 @@ class FoundationPoseTracker:
         if not (len(self.prompts) == len(self.objects) == len(n_points)):
             raise ValueError(f"vision.prompts {self.prompts}, vision.fp.objects {self.objects} and vision.n_points "
                              f"{list(n_points)} must have the same length (one per object, in the dataset's order)")
-        self.reg_iter, self.track_iter = int(reg_iter), int(track_iter)
+        # per object (a single number = every object): refinement iterations per tracked frame, and track only
+        # every n-th frame (its pose is held in between). Each iteration recovers ~10 mm of motion between frames
+        # and costs ~9 ms, so the compute goes to the object that moves fast (measured 2026-12-13).
+        def per_object(v, what):
+            v = [int(x) for x in v] if isinstance(v, (list, tuple)) else [int(v)] * len(self.objects)
+            if len(v) != len(self.objects) or min(v) < 1:
+                raise ValueError(f"vision.fp.{what} {v}: one number >= 1 per object ({self.objects}), or a single number")
+            return v
+        self.reg_iter = int(reg_iter)
+        self.track_iter, self.track_every = per_object(track_iter, "track_iter"), per_object(track_every, "track_every")
         self.fit_tol, self.fit_min, self.agree_mm, self.agree_deg = float(fit_tol_m), float(fit_min), agree_mm, agree_deg
         self.drop_weak = bool(drop_weak)
         self.K = {c: np.asarray(m.K, np.float64) for c, m in cams.items()}
@@ -185,6 +195,7 @@ class FoundationPoseTracker:
         self.last = {}           # (camera, object index) -> FoundationPose pose_last (torch 4x4, centred mesh, camera)
         self.fit, self.state, self.used, self.diff = {}, {}, {}, {}
         self.t = None
+        self.n_updates = 0
 
     def _seg_on(self, device):
         s = self.segmenter
@@ -204,6 +215,16 @@ class FoundationPoseTracker:
             z[ok] = correct_depth(z[ok], corr)
         z[~ok | ~np.isfinite(z)] = 0.0
         return z.astype(np.float32)
+
+    def depth_gpu(self, cam, depth_mm):
+        """depth_m on the GPU (float32 tensor)."""
+        torch = self.torch
+        z = torch.as_tensor(depth_mm.astype(np.float32), device="cuda") / 1000.0
+        ok = z > 0.001
+        corr = self.cams[cam].depth_corr
+        if corr is not None:
+            z = 1.0 / (corr["a"] / z.clamp_min(1e-6) + corr["b"])
+        return torch.where(ok & torch.isfinite(z), z, torch.zeros_like(z))
 
     def _seed(self, cam, k, P_base):
         P_cam = self.T_cam_base[cam] @ P_base
@@ -265,26 +286,37 @@ class FoundationPoseTracker:
         return report
 
     def update(self, frames):
-        """frames: {camera: (rgb, depth uint16 mm, t capture time s)}: one tracking step per camera and object.
-        -> {camera: compute s}."""
-        torch = self.torch
-        compute, P_base = {}, {k: {} for k in self.pose}
+        """frames: {camera: (rgb, depth uint16 mm, t capture time s)}: one tracking step per camera for every object
+        due this frame (track_every). -> {camera: compute s}.
+        The same steps as FoundationPose.track_one, with the depth prepared once per camera instead of per object."""
+        torch, U = self.torch, self.Utils
+        due = [k for k in self.pose if self.n_updates % self.track_every[k] == 0]
+        self.n_updates += 1
+        compute, P_base = {}, {k: {} for k in due}
         for c, (rgb, depth_mm, t) in frames.items():
             t0 = time.perf_counter()
-            depth = self.depth_m(c, depth_mm)
-            depth_t = torch.as_tensor(depth, device="cuda")
-            for k in self.pose:
+            depth_t = self.depth_gpu(c, depth_mm)
+            depth = U.bilateral_filter_depth(U.erode_depth(depth_t, radius=2, device="cuda"), radius=2, device="cuda")
+            K = self.K[c]
+            xyz = U.depth2xyzmap_batch(depth[None], torch.as_tensor(K, dtype=torch.float, device="cuda")[None],
+                                       zfar=np.inf)[0]
+            for k in due:
                 e = self.est[k]
-                e.pose_last = self.last[(c, k)]
-                P = np.asarray(e.track_one(rgb=rgb, depth=depth, K=self.K[c], iteration=self.track_iter),
-                               np.float64).reshape(4, 4)
-                self.last[(c, k)] = e.pose_last
+                pose, _ = e.refiner.predict(mesh=e.mesh, mesh_tensors=e.mesh_tensors, rgb=rgb, depth=depth, K=K,
+                                            ob_in_cams=self.last[(c, k)].reshape(1, 4, 4).data.cpu().numpy(),
+                                            normal_map=None, xyz_map=xyz, mesh_diameter=e.diameter, glctx=e.glctx,
+                                            iteration=self.track_iter[k], get_vis=False)
+                pose = pose.reshape(4, 4)
+                self.last[(c, k)] = pose
                 self.fit[(c, k)] = self._fit(c, k, depth_t)
+                P = (pose @ e.get_tf_to_centered_mesh()).data.cpu().numpy().astype(np.float64)
                 P_base[k][c] = self.T_base_cam[c] @ P
             torch.cuda.synchronize()
             compute[c] = time.perf_counter() - t0
             self.t = t if self.t is None else max(self.t, t)
-        for k in self.pose:
+        for k in due:
+            if not P_base[k]:
+                continue
             fits = {c: self.fit[(c, k)] for c in P_base[k]}
             self.pose[k], self.used[k], self.state[k] = fuse(P_base[k], fits, self.fit_min, self.agree_mm, self.agree_deg)
             if len(P_base[k]) > 1:

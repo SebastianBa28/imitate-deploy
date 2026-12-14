@@ -11,7 +11,7 @@
 #   4_no-labels_l1_grasp-in_done_lag__tf9hjs0p__best_ep180.pt   the same, trained on observations 0-0.5 s old
 extends: station.yaml
 policy:
-  checkpoint: checkpoints/4_no-labels_l1_grasp-in_done_lag__tf9hjs0p__best_ep180.pt
+  checkpoint: checkpoints/4_no-labels_l1_grasp-in_done_lag__tf9hjs0p__last_in-progress.pt
   model:
     keypoints: palm
     grasp: true

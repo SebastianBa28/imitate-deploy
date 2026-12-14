@@ -65,7 +65,7 @@ class FPTrackerNode(Node):
             self.cams, segmenter, self.prompts, fc.get("objects", ["cube", "tray"]), vc["n_points"],
             fc.get("mesh_dir", "config/meshes"), fc.get("reg_iter", 5), fc.get("track_iter", 2),
             fc.get("fit_tol_m", 0.015), fc.get("fit_min", 0.5), fc.get("agree_mm", 15.0), fc.get("agree_deg", 10.0),
-            fc.get("drop_weak", False), log=self.get_logger().info)
+            fc.get("drop_weak", False), log=self.get_logger().info, track_every=fc.get("track_every", 1))
         self.get_logger().info(f"models loaded in {time.monotonic() - t0:.1f} s")
 
         self.lock = threading.Lock()

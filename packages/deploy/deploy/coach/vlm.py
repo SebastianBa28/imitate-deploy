@@ -103,12 +103,17 @@ def call(parts, conf, timeout_s):
             content.append({"type": "text", "text": v} if kind == "text" else
                            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                         "data": _jpeg_b64(v)}})
+        body = {"model": model, "max_tokens": int(conf.get("max_tokens", 8000)), "system": SYSTEM,
+                "messages": [{"role": "user", "content": content}]}
+        if conf.get("temperature") is not None:   # only models that still take it: the current ones answer 400
+            body["temperature"] = float(conf["temperature"])
+        if conf.get("effort"):                    # low | medium | high | xhigh | max (thinking depth, latency)
+            body["output_config"] = {"effort": conf["effort"]}
         r = _post("https://api.anthropic.com/v1/messages",
-                  {"x-api-key": key, "anthropic-version": "2023-06-01"},
-                  {"model": model, "max_tokens": int(conf.get("max_tokens", 1500)),
-                   "temperature": float(conf.get("temperature", 0.0)), "system": SYSTEM,
-                   "messages": [{"role": "user", "content": content}]}, timeout_s)
-        text = "".join(b.get("text", "") for b in r.get("content", []))
+                  {"x-api-key": key, "anthropic-version": "2023-06-01"}, body, timeout_s)
+        text = "".join(b.get("text", "") for b in r.get("content", []) if b.get("type") == "text")
+        if r.get("stop_reason") in ("max_tokens", "refusal"):
+            raise RuntimeError(f"the model stopped with {r['stop_reason']} (raise vlm.max_tokens?): {text[:200]!r}")
     elif provider == "openai":
         key = os.environ.get("OPENAI_API_KEY")
         if not key:

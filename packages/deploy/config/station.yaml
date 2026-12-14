@@ -11,9 +11,11 @@ arm:
   # the box only clips the FLANGE target; the L bracket hangs ~19-24 cm below the flange, so z 0.05 lets it reach the table
   workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
   # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Read from /right/arm/end_effector_pose at the
-  # robot 2026-12-13 15:40 (L bracket); arm joints [-23.9, -6.9, -14.9, -146.6, -30.6, 90.2, -19.7] deg; ORCA wrist
-  # measured -36.8 deg (commanded policy.retarget.wrist_deg -37.0).
-  home: [0.2337, -0.2556, 0.2872, 0.8861, -0.0289, -0.4627, -0.0]
+  # robot 2026-12-13 23:30 (L bracket); arm joints [-11.6, -25.7, -9.8, -152.2, -10.1, 81.6, -12.9] deg; ORCA wrist
+  # measured -36.4 deg (commanded policy.retarget.wrist_deg -37.0).
+  home: [0.2572, -0.1199, 0.3518, 0.9223, -0.0251, -0.3808, -0.0606]
+  # previous: 2026-12-13 15:40 (joints [-23.9, -6.9, -14.9, -146.6, -30.6, 90.2, -19.7], wrist measured -36.8):
+  #                                          [0.2337, -0.2556, 0.2872, 0.8861, -0.0289, -0.4627, -0.0]
   # previous: 2026-12-13 (joints [-18.4, 1.1, -15.5, -158.0, -7.8, 156.1, -24.8], wrist not read):
   #                                          [0.3217, -0.2104, 0.2066, 0.9991, -0.016, -0.0367, 0.0121]
   # previous: 2026-12-10 (joints [2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4], wrist measured -35.0):
@@ -56,7 +58,7 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
   # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
   mxid: {oak: "1844301041F9AC0F00", oak_1: "19443010914B9A2E00"}
-  use: [oak, oak_1  ]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
+  use: [oak, oak_1]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
   label: {oak: Back, oak_1: Side}   # names the dashboard shows
   # fixed focus per camera: {name: {position: 0..255, focal_scale: S}}; missing = the factory position (oak 122,
   # oak_1 130) and its factory K. Both numbers come from tools/focus_probe.py (debug branch) (focal_scale = the focal length at
@@ -65,7 +67,10 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   # oak_1 2026-12-09: 122; focal_scale NOT measured yet: 0.99144 = linear between 116 (0.98502) and the factory 130 (1.0);
   # replace it with focus_probe's `m` measurement (and recalibrate). Calibrated with it: raw_data/calib/cams_dec09
   # 2026-12-10: factory focus for both (as calibrated on foundationpose that day; oak_1 was at 122, focal_scale 0.99144)
-  lens: {}
+  # 2026-12-14: oak_1 back at 122, focal_scale measured by focus_probe `m` (0.27 px residual, 24 corners at 456 px);
+  # oak (the unit from 2026-12-11, factory 128) left at factory: autofocus chose 129, focal_scale 1.00138 (11 corners).
+  # cam_world_calib.json / world_base_calib.json are from the factory focus: recalibrate (calibrate.cams, then handeye)
+  lens: {oak_1: {position: 122, focal_scale: 0.99300}}
   width: 960                        # colour: the full sensor (binned 1352x1012, ~63 x 50 deg) resized to this; 4:3,
   height: 720                       # width a multiple of 16. Depth (640x400 stereo) is aligned to it on the camera
   fps: 30
@@ -77,20 +82,26 @@ vision:                             # object tracker (GPU)
   backend: foundationpose           # foundationpose: deploy/nodes/fp_tracker_node.py (pixi `pose` env: real-fp)
                                     # cotracker: deploy/nodes/tracker_node.py (pixi `station` env: real-vision)
   device: cuda
-  cameras: [oak, oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
+  cameras: [oak, oak_1]                # (2026-12-13: a second camera triples the frame period and adds no reach) single-view mode (closer to the egocentric training data); oak_1 = the main camera
   prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
   n_points: [200, 300]              # slots per object, as in the dataset (2026-12-08: 200 cube + 300 tray = 500)
   segment:
     dino_model: IDEA-Research/grounding-dino-base
     sam_backend: transformers       # transformers (downloads facebook/sam2.1-hiera-large once) | ultralytics (uv env)
     sam_model: facebook/sam2.1-hiera-large
-    box_thr: 0.5
+    box_thr: 0.25
     box_max_area: 0.5               # skip boxes over half the image (a hand over the box can make DINO box the table)
   fp:                               # FoundationPose (deploy/vision/fp_tracker.py)
     objects: [cube, tray]           # mesh per prompt: config/meshes/<name>.obj + <name>_points.npy (the slots)
     mesh_dir: config/meshes
     reg_iter: 5                     # refinement iterations at registration (~4 s per object)
-    track_iter: 2                   # per frame (~38 ms for both objects on the RTX 5060)
+    # per object, in `objects` order (one number = all). Each iteration recovers ~10 mm of motion between tracked
+    # frames and costs ~9 ms per camera. Measured 2026-12-13 (simulated motion on a still scene, one camera):
+    # [2, 2] every frame (the old setting) with two cameras held the cube to 0.2 m/s; with [1, 10] below, alone on
+    # the GPU, [2, 1] held 0.6 and [3, 1] 0.8 m/s; next to the running station (GUI on the same GPU) [3, 1] misses
+    # more frames and [2, 1] did slightly better (0.6 m/s in 8/8 runs against 6/8)
+    track_iter: [2, 1]              # refinement iterations per tracked frame
+    track_every: [1, 10]            # track the object only every n-th frame (pose held in between): the tray rarely moves
     max_fps: 30                     # tracked frames per second at most (0 = every frame the worker can take)
     fit_tol_m: 0.015                # fit = share of the rendered object the measured depth confirms within this
     fit_min: 0.5                    # a camera counts as good above this; below it for lost_s -> status "lost"
@@ -168,24 +179,24 @@ policy:
     execute: 5                      # player: a new plan every 5 ticks
     anchor: 5                       # player: plan shifted onto the current fingertips, fading out over 5 steps
     cross: 3                        # player: a new plan blended in over 3 ticks
-    window_s: 0.5                   # ensemble: chunks younger than this are blended (plan time: x time_scale real s)
-    k: 0.5                         # ensemble: weight exp(-k * age in plan steps)
+    window_s: 4.0                   # ensemble: chunks younger than this are blended (plan time: x time_scale real s)
+    k: 0.25                         # ensemble: weight exp(-k * age in plan steps)
     lookahead_s: 0.0                # ensemble: target time ahead of now (real s; below one plan step, dt * time_scale,
                                     # the target lies between the measured keypoints and the first step)
-    replan_every: 10               # ensemble: a new chunk every N plan steps (N x time_scale ticks); in between, the chunks
+    replan_every: 6               # ensemble: a new chunk every N plan steps (N x time_scale ticks); in between, the chunks
                                     # already predicted (the history still records every tick)
-    ramp_s: 0.0                     # ensemble: a new chunk fades in over this (plan time; 0 = at once)
+    ramp_s: 0.5                     # ensemble: a new chunk fades in over this (plan time; 0 = at once)
     time_scale: 3.0                 # ensemble: plans played this many times slower (each step lasts dt * time_scale),
                                     # interpolated from the measured keypoints; 1 = training speed
   safety:
     tip_floor_z: -0.005             # fingertip targets at least this high (base frame z, m): the table is at about
                                     # -0.015 in the training data's calibration, so 1 cm above it
   grasp:                            # grasp-flag policies (policy.model.grasp: true; PointTrackPolicy._grasp_update)
-    close_above: 0.6                # start closing when the flag's probability at this tick reaches this ...
-    open_below: 0.4                 # ... and opening when it falls to this (hysteresis)
+    close_above: 0.8                # start closing when the flag's probability at this tick reaches this ...
+    open_below: 0.7                 # ... and opening when it falls to this (hysteresis)
     lead_steps: 0                   # read the flag this many plan steps ahead (finger latency)
-    close_s: 0.1                    # open -> closed over this time (the sim's scripted grasp)
-    open_s: 1.0
+    close_s: 0.5                    # open -> closed over this time (the sim's scripted grasp)
+    open_s: 0.5
     pre_offset:                     # shift the target (base frame, m) just before the grasp, then let it go: weight
                                     # 0 -> 1 as the flag's p rises from_p -> close_above (hand open), held while
                                     # closing, faded out over fade_s once closed. 2026-12-13: the palm stopped ~1.5 cm

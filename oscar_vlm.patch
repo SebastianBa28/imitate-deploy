@@ -1,0 +1,1252 @@
+From bd6f5daecc882c182fd5e7fa79d3da9dd928dfa2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 18:42:32 +0100
+Subject: [PATCH] VLM coach: bounded skill edits from annotated frames (Task X
+ optional AI)
+
+- PointTrackPolicy: close_above, pre_offset_y, pre_offset_z as live parameters (set {json})
+- deploy/coach: edit space + validator, prompt/VLM call (anthropic|openai|fake), frame annotation, case session + logs
+- station card 'VLM coach': auto/manual frame capture, outcome, propose correction (vlm or fixed-order baseline)
+- tools/vlm_offline.py: one decision on saved or synthetic frames
+- config/vlm_coach.yaml
+---
+ .gitignore                                    |   3 +
+ CLAUDE.md                                     |  13 +
+ packages/deploy/config/vlm_coach.yaml         |  64 ++++
+ packages/deploy/deploy/coach/__init__.py      |   0
+ packages/deploy/deploy/coach/annotate.py      |  92 ++++++
+ packages/deploy/deploy/coach/edits.py         | 120 +++++++
+ packages/deploy/deploy/coach/session.py       | 230 +++++++++++++
+ packages/deploy/deploy/coach/vlm.py           | 140 ++++++++
+ .../deploy/deploy/policies/point_track.py     |  18 +-
+ packages/deploy/deploy/station/app.py         |   1 +
+ packages/deploy/deploy/station/views/coach.py | 309 ++++++++++++++++++
+ packages/deploy/tools/vlm_offline.py          | 114 +++++++
+ 12 files changed, 1102 insertions(+), 2 deletions(-)
+ create mode 100644 packages/deploy/config/vlm_coach.yaml
+ create mode 100644 packages/deploy/deploy/coach/__init__.py
+ create mode 100644 packages/deploy/deploy/coach/annotate.py
+ create mode 100644 packages/deploy/deploy/coach/edits.py
+ create mode 100644 packages/deploy/deploy/coach/session.py
+ create mode 100644 packages/deploy/deploy/coach/vlm.py
+ create mode 100644 packages/deploy/deploy/station/views/coach.py
+ create mode 100644 packages/deploy/tools/vlm_offline.py
+
+diff --git a/.gitignore b/.gitignore
+index 2ad2080..88e3b7e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -63,3 +63,6 @@ packages/deploy/ros_msgs/install/
+ packages/deploy/log/
+ !packages/deploy/assets/robot/bracket.stl
+ packages/deploy/.cache/
++
++# VLM coach logs (deploy/coach): frames, prompts, answers
++packages/deploy/runs/
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 9a07e07..cce8fa4 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -233,6 +233,19 @@ nodes). No linter, formatter or tests are configured.
+   recorded scene, `--sweep` over the ensemble settings; no ROS). `PointTrackPolicy.debug` carries `palm_now`,
+   `target_center`, `obj_centers`, `grasp_plan` for them.
+ 
++- **VLM coach** (2026-12-13, Task X optional AI extension; `deploy/coach/` ROS-free + GUI card
++  `views/coach.py:CoachDock`, config `config/vlm_coach.yaml`, `$IMITATE_VLM_COACH` overrides): between attempts a
++  pretrained VLM sees annotated frames of a failed run (cube/tray points, palm triangle, fingertips, base +y/+z arrows
++  from the cube centre, zoomed crops up to the grasp onset) and picks ONE bounded edit or abstains; `edits.validate`
++  checks it (schema, grounding = cited frame numbers, whitelist, whole steps <= max_steps, limits, not already run),
++  then the card sends it as `set {json}`. Edits = new `PointTrackPolicy` live parameters: `close_above` (open_below
++  follows, <= close_above - 0.1), `pre_offset_y|z` (= `policy.grasp.pre_offset.offset_m[1|2]`). Baseline method
++  `fixed` = `baseline_order`, same edits and budget (1 run + 2 proposals; an invalid one uses a slot). Values reach
++  the model relative to the case start (no perturbation leak). Logs `runs/vlm/<case>/<method>/` (gitignored).
++  Offline: `python tools/vlm_offline.py --synthetic --provider fake` or `--frames runs/vlm/<case>/vlm/attempt_1`.
++  Checked offline only (synthetic frames, fake provider, offscreen card with stubbed ROS); not on the robot, no real
++  model call yet.
++
+ ## ROS networking (hard-won, keep)
+ 
+ - **Franka controller**: multipanda_ros2 in Docker (`multipanda-container`) on the NUC `172.16.0.254`, ROS 2
+diff --git a/packages/deploy/config/vlm_coach.yaml b/packages/deploy/config/vlm_coach.yaml
+new file mode 100644
+index 0000000..d93a804
+--- /dev/null
++++ b/packages/deploy/config/vlm_coach.yaml
+@@ -0,0 +1,64 @@
++# VLM coach (Task X optional AI extension, brief slides 8-9): deploy/coach + the GUI card "VLM coach".
++# Freeze this file (and the prompt in deploy/coach/vlm.py) before the recovery experiment; session.json copies it.
++runs_dir: runs/vlm                    # relative to packages/deploy/ (gitignored? add it)
++
++task: >-
++  Pick up the small cube from the table with the robot hand and put it inside the tray. A good grasp: the palm
++  centre right above the cube centre, the fingers wrapping the cube, then lift, carry, open the hand over the tray.
++
++# Edits = PointTrackPolicy live parameters (policy_node "set {json}"). Values in SI units; scale/unit = how the
++# model reads them. lo/hi are absolute limits; max_steps = the largest |steps| in one edit.
++edits:
++  pre_offset_y:
++    step: 0.005                       # 0.5 cm
++    lo: -0.03
++    hi: 0.03
++    max_steps: 4                      # at most 2 cm in one edit
++    scale: 100
++    unit: " cm"
++    meaning: >-
++      Shifts the palm along base y just before and during the grasp (fades in as the grasp approaches). Positive =
++      toward the tip of the magenta +y arrow. If the palm centre stops on the +y side of the cube, use negative steps.
++  pre_offset_z:
++    step: 0.003                       # 3 mm
++    lo: -0.015
++    hi: 0.015
++    max_steps: 3
++    scale: 1000
++    unit: " mm"
++    meaning: >-
++      Shifts the palm along base z (up) just before and during the grasp. Positive = higher. Fingers closing above
++      the cube or on its top: negative; fingers or palm hitting the table: positive.
++  close_above:
++    step: 0.1
++    lo: 0.3
++    hi: 0.7
++    max_steps: 2
++    meaning: >-
++      Grasp threshold: the hand starts closing when the policy's grasp probability reaches it. Lower = closes
++      earlier / more readily. Use negative steps when the hand reaches the cube but never closes.
++
++enabled: [pre_offset_y]              # start with one parameter; later [pre_offset_y, pre_offset_z, close_above]
++
++budget: 2                             # corrections per case after the initial run (brief: at most 2)
++decision_timeout_s: 30                # per decision (brief); a timeout uses the slot
++max_frames: 6                         # frames per decision (start, grasp onset, end and evenly spaced ones)
++max_crops: 3                          # zoomed crops around the cube, on the frames up to the grasp onset
++capture:
++  camera: null                        # null = the first colour camera in cameras.use
++  auto_s: 1.0                         # auto-capture period while Running
++reference_dir: null                   # e.g. runs/vlm/reference: frames of one successful nominal run (frozen)
++max_reference: 3
++
++vlm:
++  provider: anthropic                 # anthropic | openai | fake (offline plumbing test)
++  model: claude-sonnet-5-5            # any image-capable model of the provider
++  max_tokens: 1500
++  temperature: 0.0
++  max_side: 1024                      # full frames are downscaled to this before sending
++
++# Baseline (method "fixed"): the same edits and budget, chosen blindly in this predeclared order (one per slot).
++# Fix it before running any case. With only pre_offset_y: try +1 cm, then -1 cm from the start value.
++baseline_order:
++  - {param: pre_offset_y, steps: 2}
++  - {param: pre_offset_y, steps: -4}
+diff --git a/packages/deploy/deploy/coach/__init__.py b/packages/deploy/deploy/coach/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/packages/deploy/deploy/coach/annotate.py b/packages/deploy/deploy/coach/annotate.py
+new file mode 100644
+index 0000000..bdacd8a
+--- /dev/null
++++ b/packages/deploy/deploy/coach/annotate.py
+@@ -0,0 +1,92 @@
++"""Frames for the VLM coach: a camera image with the cube, tray, palm and the base +y / +z axes drawn on it, and a
++zoomed crop around the cube (no ROS, no Qt; OpenCV only).
++
++The axes are what lets the model answer in the robot's frame: from the cube centre, a 3 cm arrow along base +y
++(magenta, "+y 3cm") and one along +z (cyan, "+z"). pre_offset_y > 0 moves the palm toward the +y arrow's tip.
++"""
++import cv2
++import numpy as np
++
++from deploy.station.overlays import project_base
++
++CUBE, TRAY = (30, 140, 255), (255, 150, 40)        # BGR
++PALM, TIPS = (255, 255, 255), (0, 215, 255)
++AX_Y, AX_Z = (255, 0, 255), (255, 255, 0)
++AXIS_M = 0.03
++
++
++def _uv(cam, P, sx, sy):
++    uv = project_base(cam, np.asarray(P, np.float64).reshape(-1, 3))
++    return uv * (sx, sy)
++
++
++def _pt(uv):
++    return int(round(uv[0])), int(round(uv[1]))
++
++
++def _arrow(img, cam, origin, d, color, label, sx, sy, thick):
++    uv = _uv(cam, [origin, origin + d], sx, sy)
++    if np.isfinite(uv).all():
++        cv2.arrowedLine(img, _pt(uv[0]), _pt(uv[1]), color, thick, cv2.LINE_AA, tipLength=0.25)
++        cv2.putText(img, label, _pt(uv[1] + (4, -4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45 * thick / 2, color, max(1, thick // 2),
++                    cv2.LINE_AA)
++
++
++def annotate(rgb, cam, data, header="", crop_px=320):
++    """rgb: (H, W, 3) uint8 RGB as published; cam: CameraModel; data: objects=(t, stamp, xyz, obj_id) | None,
++    arm_pos, arm_quat, hand_q | None, robot_hand. -> (full BGR, crop BGR | None, cube centre uv | None)."""
++    img = cv2.cvtColor(np.ascontiguousarray(rgb), cv2.COLOR_RGB2BGR)
++    H, W = img.shape[:2]
++    sx, sy = W / cam.size[0], H / cam.size[1]
++    thick = max(2, int(round(W / 400)))
++    cube_c, cube_uv = None, None
++    obj = data.get("objects")
++    if obj is not None:
++        xyz, ids = np.asarray(obj[2], np.float64), np.asarray(obj[3])
++        for k, color in ((0, CUBE), (1, TRAY)):
++            P = xyz[(ids == k) & np.isfinite(xyz).all(1)]
++            if not len(P):
++                continue
++            uv = _uv(cam, P, sx, sy)
++            for u in uv[np.isfinite(uv).all(1)][:: (1 if k == 0 else 3)]:
++                cv2.circle(img, _pt(u), 1, color, -1, cv2.LINE_AA)
++            if k == 0:
++                cube_c = P.mean(0)
++                c = _uv(cam, cube_c, sx, sy)[0]
++                if np.isfinite(c).all():
++                    cube_uv = c
++                    cv2.drawMarker(img, _pt(c), color, cv2.MARKER_CROSS, 14, thick, cv2.LINE_AA)
++    pos, quat, q, rh = data.get("arm_pos"), data.get("arm_quat"), data.get("hand_q"), data.get("robot_hand")
++    if pos is not None and quat is not None and q is not None and rh is not None:
++        kp = rh.keypoints(pos, quat, q, human=False)            # 5 tips, wrist, index knuckle, pinky knuckle
++        uv = _uv(cam, kp, sx, sy)
++        tri = uv[5:8]
++        if np.isfinite(tri).all():
++            cv2.polylines(img, [np.round(tri).astype(np.int32)], True, PALM, thick, cv2.LINE_AA)
++            pc = _uv(cam, kp[5:8].mean(0), sx, sy)[0]
++            if np.isfinite(pc).all():
++                cv2.circle(img, _pt(pc), 3 * thick, PALM, thick, cv2.LINE_AA)
++        for u in uv[:5]:
++            if np.isfinite(u).all():
++                cv2.circle(img, _pt(u), 2 * thick, TIPS, -1, cv2.LINE_AA)
++    if cube_c is not None:
++        _arrow(img, cam, cube_c, np.array([0, AXIS_M, 0]), AX_Y, "+y 3cm", sx, sy, thick)
++        _arrow(img, cam, cube_c, np.array([0, 0, AXIS_M]), AX_Z, "+z", sx, sy, thick)
++    crop = None
++    if cube_uv is not None:
++        r = max(48, int(0.22 * min(W, H)))
++        u, v = int(cube_uv[0]), int(cube_uv[1])
++        x0, y0 = max(0, u - r), max(0, v - r)
++        x1, y1 = min(W, u + r), min(H, v + r)
++        if x1 - x0 > 16 and y1 - y0 > 16:
++            crop = cv2.resize(img[y0:y1, x0:x1], (crop_px, crop_px), interpolation=cv2.INTER_CUBIC)
++    if header:
++        cv2.rectangle(img, (0, 0), (W, 26), (0, 0, 0), -1)
++        cv2.putText(img, header, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
++    return img, crop, cube_uv
++
++
++def downscale(img, max_side=1024):
++    h, w = img.shape[:2]
++    s = max_side / max(h, w)
++    return img if s >= 1 else cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+diff --git a/packages/deploy/deploy/coach/edits.py b/packages/deploy/deploy/coach/edits.py
+new file mode 100644
+index 0000000..5082e71
+--- /dev/null
++++ b/packages/deploy/deploy/coach/edits.py
+@@ -0,0 +1,120 @@
++"""The VLM coach's skill edits: what may change, by how much, and the deterministic validator (no ROS, no Qt).
++
++An edit is {"param": name, "steps": k}: the parameter moves by k * step (k a non-zero whole number, |k| <= max_steps).
++Every parameter is one of PointTrackPolicy's live parameters (policy_node "set {json}"):
++  close_above   grasp head threshold: the hand starts closing when the grasp flag's probability reaches it
++  pre_offset_y  base-frame y shift of the palm target just before the grasp (policy.grasp.pre_offset), metres
++  pre_offset_z  the same along z (+z = up), metres
++The VLM coach and the fixed-order baseline use the same EditSpace and the same validate(); an invalid proposal
++uses a correction slot (Task X brief, slide 9).
++"""
++from dataclasses import dataclass
++
++FAILURES = ("success", "lateral_offset", "height_offset", "no_close", "other")
++TOL = 1e-9
++
++
++@dataclass(frozen=True)
++class EditSpec:
++    param: str
++    step: float
++    lo: float
++    hi: float
++    max_steps: int
++    unit: str = ""
++    scale: float = 1.0          # value * scale = what the VLM reads (e.g. metres -> cm)
++    meaning: str = ""
++
++
++class EditSpace:
++    def __init__(self, conf):
++        """conf: config/vlm_coach.yaml's `edits` mapping + `enabled` list."""
++        specs = {}
++        for name, e in (conf.get("edits") or {}).items():
++            specs[name] = EditSpec(name, float(e["step"]), float(e["lo"]), float(e["hi"]), int(e.get("max_steps", 1)),
++                                   e.get("unit", ""), float(e.get("scale", 1.0)), e.get("meaning", ""))
++            if not specs[name].lo < specs[name].hi or specs[name].step <= 0:
++                raise ValueError(f"edit {name}: need lo < hi and step > 0")
++        self.specs = specs
++        self.enabled = list(conf.get("enabled") or specs)
++        unknown = [n for n in self.enabled if n not in specs]
++        if unknown:
++            raise ValueError(f"enabled edits {unknown} not defined under edits")
++
++    def describe(self, params, origin=None):
++        """Lines for the prompt: each enabled edit with its value, step and limits, in display units. origin: the
++        case's start settings; values are then shown relative to it (so the numbers alone don't reveal a
++        perturbation that was put in on purpose: the model has to see it)."""
++        out = []
++        for n in self.enabled:
++            s = self.specs[n]
++            o = 0.0 if origin is None else origin[n]
++            f = lambda v: f"{(v - o) * s.scale:+.3g}{s.unit}"  # noqa: E731
++            # relative: no range either (an asymmetric one would hint at the perturbation's direction)
++            lim = (f"allowed range [{f(s.lo)}, {f(s.hi)}]" if origin is None else
++                   "the validator rejects values past the robot's limits")
++            rel = "" if origin is None else " (relative to this case's start)"
++            out.append(f"- {n}: now {f(params[n])}{rel}; one step = {s.step * s.scale:.3g}{s.unit}; "
++                       f"steps per edit 1..{s.max_steps} either sign; {lim}. {s.meaning}")
++        return "\n".join(out)
++
++    def apply(self, params, edit):
++        s = self.specs[edit["param"]]
++        new = dict(params)
++        new[s.param] = round(params[s.param] + int(edit["steps"]) * s.step, 9)
++        return new
++
++
++@dataclass
++class Verdict:
++    ok: bool
++    reason: str
++    params: dict = None          # the parameters after the edit (ok only)
++    abstain: bool = False
++
++
++def validate(space, params, proposal, tried, n_frames=None):
++    """Deterministic checks of a proposal (dict parsed from the model, or the baseline's) against the edit space.
++    params: the parameters in use; tried: list of parameter dicts already run in this case; n_frames: how many
++    frames the model saw (evidence must cite them). -> Verdict."""
++    if not isinstance(proposal, dict):
++        return Verdict(False, "proposal is not a JSON object")
++    failure = proposal.get("failure")
++    if n_frames is not None:               # a VLM proposal: diagnosis + grounding
++        if failure not in FAILURES:
++            return Verdict(False, f"failure {failure!r} not one of {FAILURES}")
++        ev = proposal.get("evidence_frames")
++        if failure != "success":
++            if not isinstance(ev, list) or not ev or not all(isinstance(i, int) and 1 <= i <= n_frames for i in ev):
++                return Verdict(False, f"evidence_frames must list frame numbers 1..{n_frames}")
++    edit = proposal.get("edit")
++    if edit is None:
++        return Verdict(True, "abstain", dict(params), abstain=True)
++    if failure == "success":
++        return Verdict(False, "diagnosed success but proposed an edit")
++    if not isinstance(edit, dict) or set(edit) != {"param", "steps"}:
++        return Verdict(False, 'edit must be {"param": name, "steps": k} or null')
++    name, k = edit["param"], edit["steps"]
++    if name not in space.enabled:
++        return Verdict(False, f"param {name!r} not allowed (allowed: {space.enabled})")
++    if isinstance(k, bool) or not isinstance(k, int) or k == 0:
++        return Verdict(False, f"steps {k!r} must be a non-zero whole number")
++    s = space.specs[name]
++    if abs(k) > s.max_steps:
++        return Verdict(False, f"|steps| {abs(k)} > max_steps {s.max_steps} for {name}")
++    new = space.apply(params, edit)
++    if not s.lo - TOL <= new[name] <= s.hi + TOL:
++        return Verdict(False, f"{name} -> {new[name]:.4g} outside [{s.lo:g}, {s.hi:g}]")
++    for t in tried:
++        if all(abs(new[n] - t.get(n, float("nan"))) < 1e-6 for n in space.enabled):
++            return Verdict(False, f"{name} -> {new[name]:.4g}: these settings were already run in this case")
++    return Verdict(True, f"{name} {params[name]:.4g} -> {new[name]:.4g} ({k:+d} steps)", new)
++
++
++def fixed_order_proposal(order, slot):
++    """The baseline: the slot-th edit of the predeclared list (0-based), whatever the attempt looked like;
++    None (= abstain) once the list is used up."""
++    if slot >= len(order):
++        return {"edit": None}
++    e = order[slot]
++    return {"edit": {"param": e["param"], "steps": int(e["steps"])}}
+diff --git a/packages/deploy/deploy/coach/session.py b/packages/deploy/deploy/coach/session.py
+new file mode 100644
+index 0000000..73d6195
+--- /dev/null
++++ b/packages/deploy/deploy/coach/session.py
+@@ -0,0 +1,230 @@
++"""One recovery case of the VLM coach experiment (Task X brief, slide 9), method "vlm" or "fixed", with its log on disk.
++No ROS, no Qt: the GUI card (deploy/station/views/coach.py) and tools/vlm_offline.py drive it.
++
++    runs/vlm/<case>/<method>/session.json             settings, attempts, decisions (rewritten after every change)
++    runs/vlm/<case>/<method>/attempt_<k>/NN_<why>.jpg  annotated frames (+ NN_<why>_crop.jpg)
++    runs/vlm/<case>/<method>/decision_<k>/             prompt.txt, prompt images, answer.txt, verdict.json
++
++A case: attempt 1 with the start settings -> outcome -> (failed, slots left) a proposal -> validated -> applied ->
++the next attempt, ... at most 1 + budget attempts. Every proposal uses a slot: valid, invalid, abstain or timeout.
++"""
++import datetime as dt
++import json
++import time
++from pathlib import Path
++
++import cv2
++import numpy as np
++
++from deploy.coach import vlm
++from deploy.coach.annotate import downscale
++from deploy.coach.edits import EditSpace, fixed_order_proposal, validate
++
++KEY_WHY = ("start", "onset", "manual", "end")
++
++
++def _now():
++    return dt.datetime.now().isoformat(timespec="seconds")
++
++
++class CoachSession:
++    def __init__(self, conf, root):
++        """conf: the parsed config/vlm_coach.yaml; root: the runs directory."""
++        self.conf, self.root = conf, Path(root)
++        self.space = EditSpace(conf)
++        self.budget = int(conf.get("budget", 2))
++        self.case = None
++
++    # --- case -------------------------------------------------------------------------------------
++    def new_case(self, name, method, start_params):
++        if method not in ("vlm", "fixed"):
++            raise ValueError("method: vlm or fixed")
++        missing = [n for n in self.space.enabled if n not in start_params]
++        if missing:
++            raise ValueError(f"start settings miss {missing}")
++        d = self.root / name / method
++        if (d / "session.json").exists():
++            d = self.root / name / f"{method}_{dt.datetime.now():%H%M%S}"     # never overwrite a logged case
++        d.mkdir(parents=True)
++        self.dir = d
++        self.case = {"case": name, "method": method, "started": _now(), "dir": str(d),
++                     "start_params": dict(start_params), "params": dict(start_params), "tried": [dict(start_params)],
++                     "attempt": 1, "slots_used": 0, "done": False, "result": None, "attempts": [], "decisions": [],
++                     "frozen": {"enabled": self.space.enabled, "budget": self.budget,
++                                "edits": {n: vars(self.space.specs[n]) for n in self.space.enabled},
++                                "vlm": {k: v for k, v in (self.conf.get("vlm") or {}).items() if k != "fake_answer"},
++                                "baseline_order": self.conf.get("baseline_order")}}
++        self.frames = []
++        self._save()
++        return self.case
++
++    def _save(self):
++        (self.dir / "session.json").write_text(json.dumps(self.case, indent=2, default=float))
++
++    @property
++    def attempt_dir(self):
++        d = self.dir / f"attempt_{self.case['attempt']}"
++        d.mkdir(exist_ok=True)
++        return d
++
++    # --- frames ---------------------------------------------------------------------------------------
++    def add_frame(self, img, crop, t, why, hand_state=""):
++        """An annotated frame of the running attempt (BGR), t = seconds since its Start."""
++        if self.case is None or self.case["done"]:
++            raise RuntimeError("no open case")
++        n = len(self.frames) + 1
++        p = self.attempt_dir / f"{n:02d}_{why}.jpg"
++        cv2.imwrite(str(p), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
++        cp = None
++        if crop is not None:
++            cp = p.with_name(p.stem + "_crop.jpg")
++            cv2.imwrite(str(cp), crop, [cv2.IMWRITE_JPEG_QUALITY, 92])
++        self.frames.append({"path": str(p), "crop": None if cp is None else str(cp), "t": float(t), "why": why,
++                            "hand": hand_state})
++        return p
++
++    def select_frames(self, max_frames=None, max_crops=None):
++        """The frames sent to the model, in time order: start, end, grasp onset and manual ones first, then evenly
++        spaced automatic ones up to max_frames. Crops on the last max_crops frames up to the grasp onset (the hand
++        over the cube), or on the manual ones without an onset."""
++        mf = int(max_frames or self.conf.get("max_frames", 6))
++        mc = int(self.conf.get("max_crops", 3) if max_crops is None else max_crops)
++        fr = sorted(self.frames, key=lambda f: f["t"])
++        if len(fr) <= mf:
++            pick = fr
++        else:
++            keys = [f for f in fr if f["why"] in KEY_WHY]
++            if len(keys) > mf:
++                idx = np.linspace(0, len(keys) - 1, mf).round().astype(int)
++                keys = [keys[i] for i in sorted(set(idx))]
++            rest = [f for f in fr if f not in keys]
++            n = mf - len(keys)
++            if n > 0 and rest:
++                idx = np.linspace(0, len(rest) - 1, min(n, len(rest))).round().astype(int)
++                keys += [rest[i] for i in sorted(set(idx))]
++            pick = sorted(keys, key=lambda f: f["t"])
++        onset = next((f["t"] for f in pick if f["why"] == "onset"), None)
++        cand = [f for f in pick if f["crop"] and (f["t"] <= onset if onset is not None else f["why"] == "manual")]
++        crops = {f["path"] for f in cand[-mc:]} if mc > 0 else set()
++        return [{**f, "use_crop": f["path"] in crops} for f in pick]
++
++    # --- outcome ------------------------------------------------------------------------------------
++    def end_attempt(self, outcome, run_s=None, note=""):
++        """outcome: success | fail (judged by the brief's criteria: in the tray, still there 3 s later, < 90 s)."""
++        if outcome not in ("success", "fail"):
++            raise ValueError("outcome: success or fail")
++        c = self.case
++        c["attempts"].append({"attempt": c["attempt"], "params": dict(c["params"]), "outcome": outcome,
++                              "run_s": run_s, "note": note, "frames": self.frames, "ended": _now()})
++        if outcome == "success":
++            c["done"], c["result"] = True, f"success at attempt {c['attempt']}"
++        elif c["slots_used"] >= self.budget:
++            c["done"], c["result"] = True, "failed: budget used"
++        self._save()
++
++    def can_propose(self):
++        c = self.case
++        return (c is not None and not c["done"] and len(c["attempts"]) == c["attempt"]
++                and c["attempts"][-1]["outcome"] == "fail" and c["slots_used"] < self.budget)
++
++    # --- decision ------------------------------------------------------------------------------------
++    def _history(self):
++        """Earlier attempts of this case and what was decided after each (the last attempt is the one in the frames;
++        an invalid proposal on it is listed too, so the model does not repeat it)."""
++        out = []
++        for a in self.case["attempts"]:
++            line = (f"- attempt {a['attempt']}: settings {self._fmt(a['params'], self.case['start_params'])} "
++                    f"(relative to the start), outcome {a['outcome']}")
++            for d in self.case["decisions"]:
++                if d["after_attempt"] == a["attempt"]:
++                    line += f"; then proposal {d.get('edit')}: {'accepted' if d['verdict']['ok'] else 'REJECTED'} " \
++                            f"({d['verdict']['reason']})"
++            out.append(line)
++        return out
++
++    def _fmt(self, p, origin=None):
++        o = origin or {}
++        return ", ".join(f"{n}={(p[n] - o.get(n, 0.0)) * self.space.specs[n].scale:+.3g}{self.space.specs[n].unit}"
++                         for n in self.space.enabled)
++
++    def _reference(self):
++        ref = self.conf.get("reference_dir")
++        if not ref or not Path(ref).is_dir():
++            return None
++        files = sorted(p for p in Path(ref).glob("*.jpg") if not p.stem.endswith("_crop"))
++        return [{"img": cv2.imread(str(p)), "label": p.stem} for p in files[: int(self.conf.get("max_reference", 3))]]
++
++    def decide(self):
++        """One correction proposal for the failed attempt (blocking: a network call for vlm). Applies it if valid.
++        -> the decision record."""
++        if not self.can_propose():
++            raise RuntimeError("no proposal possible now (attempt not failed, case done or budget used)")
++        c = self.case
++        k = c["slots_used"] + 1
++        ddir = self.dir / f"decision_{k}"
++        ddir.mkdir(exist_ok=True)
++        rec = {"decision": k, "after_attempt": c["attempt"], "method": c["method"], "params_before": dict(c["params"]),
++               "started": _now()}
++        t0 = time.monotonic()
++        n_frames = None
++        if c["method"] == "fixed":
++            proposal = fixed_order_proposal(self.conf.get("baseline_order") or [], k - 1)
++            rec["raw"] = json.dumps(proposal)
++        else:
++            vc = self.conf.get("vlm") or {}
++            frames = self.select_frames()
++            n_frames = len(frames)
++            shown = [{"img": downscale(cv2.imread(f["path"]), int(vc.get("max_side", 1024))),
++                      "crop": cv2.imread(f["crop"]) if f["use_crop"] else None,
++                      "label": f"t = {f['t']:.1f} s after Start, hand {f['hand'] or '?'} ({f['why']})"}
++                      for f in frames]
++            parts = vlm.build_prompt(self.conf.get("task", ""), self.space.describe(c["params"], c["start_params"]), self._history(),
++                                     shown, self._reference())
++            rec["frames"] = [f["path"] for f in frames]
++            rec["prompt_sha"] = vlm.prompt_digest(parts)
++            self._dump_prompt(ddir, parts)
++            timeout = float(self.conf.get("decision_timeout_s", 30))
++            try:
++                raw, _ = vlm.call(parts, vc, timeout)
++                rec["raw"] = raw
++                proposal = vlm.parse(raw)
++            except Exception as e:  # noqa: BLE001  timeout, HTTP error, unparsable: an invalid proposal
++                proposal, rec["error"] = None, f"{type(e).__name__}: {e}"
++            if time.monotonic() - t0 > timeout:
++                proposal, rec["error"] = None, rec.get("error") or f"decision took more than {timeout:g} s"
++        rec["latency_s"] = round(time.monotonic() - t0, 2)
++        rec["proposal"] = proposal
++        rec["edit"] = (proposal or {}).get("edit") if isinstance(proposal, dict) else None
++        v = (validate(self.space, c["params"], proposal, c["tried"], n_frames) if proposal is not None
++             else validate(self.space, c["params"], "invalid", c["tried"]))
++        if proposal is None:
++            v.reason = rec.get("error", v.reason)
++        rec["verdict"] = {"ok": v.ok, "abstain": v.abstain, "reason": v.reason}
++        c["slots_used"] = k
++        if v.ok and not v.abstain:
++            c["params"] = v.params
++            c["tried"].append(dict(v.params))
++            c["attempt"] += 1
++            self.frames = []
++            rec["params_after"] = dict(v.params)
++        elif v.abstain:
++            c["done"], c["result"] = True, f"failed: {c['method']} abstained after attempt {c['attempt']}"
++        elif c["slots_used"] >= self.budget:
++            c["done"], c["result"] = True, "failed: budget used (last proposal invalid)"
++        (ddir / "verdict.json").write_text(json.dumps(rec, indent=2, default=float))
++        c["decisions"].append(rec)
++        self._save()
++        return rec
++
++    @staticmethod
++    def _dump_prompt(ddir, parts):
++        lines, n = ["[system]", vlm.SYSTEM, ""], 0
++        for kind, v in parts:
++            if kind == "text":
++                lines.append(v)
++            else:
++                n += 1
++                name = f"img_{n:02d}.jpg"
++                cv2.imwrite(str(ddir / name), v, [cv2.IMWRITE_JPEG_QUALITY, 90])
++                lines.append(f"<image {name}>")
++        (ddir / "prompt.txt").write_text("\n".join(lines))
+diff --git a/packages/deploy/deploy/coach/vlm.py b/packages/deploy/deploy/coach/vlm.py
+new file mode 100644
+index 0000000..5ca0c8c
+--- /dev/null
++++ b/packages/deploy/deploy/coach/vlm.py
+@@ -0,0 +1,140 @@
++"""The VLM coach's decision: prompt (task, edit menu, history, ordered frames) -> one pretrained VLM call -> parsed JSON.
++No ROS, no Qt, no SDK: plain HTTPS with urllib (stdlib). Providers: anthropic, openai, fake (offline plumbing test).
++The API key comes from the environment (ANTHROPIC_API_KEY / OPENAI_API_KEY), never from a file in the repo.
++"""
++import base64
++import hashlib
++import json
++import os
++import re
++import time
++import urllib.error
++import urllib.request
++
++import cv2
++
++from deploy.coach.edits import FAILURES
++
++SYSTEM = """You are the coach of a robot pick-and-place skill. A Franka arm with a 5-finger ORCA hand runs a frozen \
++learned policy: it reaches a small cube on a table, closes the hand, lifts the cube, carries it to a tray and \
++releases it inside. You cannot change the policy. After a failed attempt you look at its camera frames and choose \
++at most ONE bounded edit of a skill setting from the menu, or abstain. A deterministic validator checks your edit \
++before the robot retries; an invalid answer wastes an attempt.
++
++How to read the frames (drawn on every image):
++- orange dots and cross: the tracked cube (the cross is its centre); blue dots: the tray
++- white triangle and circle: the robot palm (wrist and two knuckles) and its centre; yellow dots: the fingertips
++- magenta arrow "+y 3cm": the robot base +y direction, 3 cm long, drawn from the cube centre: use it as the ruler and \
++the direction for lateral errors; cyan arrow "+z": up
++- some frames come with a zoomed crop around the cube
++The tracked cube points may be a few millimetres off the real cube; trust the real cube in the image when they differ.
++
++Answer with ONE JSON object and nothing else:
++{"observations": [{"frame": <n>, "note": "<what you see>"}],
++ "failure": one of %s,
++ "evidence_frames": [<frame numbers that show the failure>],
++ "edit": {"param": "<name>", "steps": <non-zero integer>} or null,
++ "reason": "<one sentence: why this edit, and in which direction>"}
++Use "success" with edit null if the cube ended inside the tray. Use edit null (abstain) when no edit in the menu \
++addresses what you see.""" % (list(FAILURES),)
++
++
++def _jpeg_b64(img_bgr, quality=90):
++    ok, buf = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
++    if not ok:
++        raise RuntimeError("JPEG encoding failed")
++    return base64.b64encode(buf.tobytes()).decode()
++
++
++def build_prompt(task, menu, history, frames, reference=None):
++    """-> list of parts: ("text", str) | ("image", BGR array). frames: [{"img", "crop" | None, "label"}] in time
++    order, numbered from 1; reference: the same for a frozen successful nominal run (optional)."""
++    parts = [("text", f"Task: {task}\n\nEdit menu (current values):\n{menu}\n")]
++    if history:
++        parts.append(("text", "Earlier attempts in this case:\n" + "\n".join(history) + "\n"))
++    if reference:
++        parts.append(("text", "Reference: frames of a SUCCESSFUL run with nominal settings (not numbered, "
++                              "for comparison only):"))
++        for f in reference:
++            parts.append(("text", f"[reference] {f['label']}"))
++            parts.append(("image", f["img"]))
++    parts.append(("text", f"The attempt to diagnose: {len(frames)} frames in time order."))
++    for i, f in enumerate(frames, 1):
++        parts.append(("text", f"Frame {i}: {f['label']}"))
++        parts.append(("image", f["img"]))
++        if f.get("crop") is not None:
++            parts.append(("text", f"Frame {i}, zoom around the cube:"))
++            parts.append(("image", f["crop"]))
++    parts.append(("text", "Diagnose the attempt and answer with the JSON object."))
++    return parts
++
++
++def prompt_digest(parts):
++    """sha256 of the prompt's text and images: logged with every decision (what exactly the model saw)."""
++    h = hashlib.sha256(SYSTEM.encode())
++    for kind, v in parts:
++        h.update(v.encode() if kind == "text" else v.tobytes())
++    return h.hexdigest()[:16]
++
++
++def _post(url, headers, body, timeout_s):
++    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={**headers,
++                                 "content-type": "application/json"}, method="POST")
++    try:
++        with urllib.request.urlopen(req, timeout=timeout_s) as r:
++            return json.loads(r.read().decode())
++    except urllib.error.HTTPError as e:
++        raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}") from None
++
++
++def call(parts, conf, timeout_s):
++    """One model call. conf: provider, model, max_tokens, temperature. -> (raw text, latency s)."""
++    provider, model = conf.get("provider", "anthropic"), conf.get("model")
++    t0 = time.monotonic()
++    if provider == "fake":                  # offline: a fixed, well-formed answer (plumbing tests only)
++        text = json.dumps(conf.get("fake_answer") or {"observations": [], "failure": "other",
++                                                      "evidence_frames": [1], "edit": None, "reason": "fake"})
++    elif provider == "anthropic":
++        key = os.environ.get("ANTHROPIC_API_KEY")
++        if not key:
++            raise RuntimeError("ANTHROPIC_API_KEY is not set")
++        content = []
++        for kind, v in parts:
++            content.append({"type": "text", "text": v} if kind == "text" else
++                           {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
++                                                        "data": _jpeg_b64(v)}})
++        r = _post("https://api.anthropic.com/v1/messages",
++                  {"x-api-key": key, "anthropic-version": "2023-06-01"},
++                  {"model": model, "max_tokens": int(conf.get("max_tokens", 1500)),
++                   "temperature": float(conf.get("temperature", 0.0)), "system": SYSTEM,
++                   "messages": [{"role": "user", "content": content}]}, timeout_s)
++        text = "".join(b.get("text", "") for b in r.get("content", []))
++    elif provider == "openai":
++        key = os.environ.get("OPENAI_API_KEY")
++        if not key:
++            raise RuntimeError("OPENAI_API_KEY is not set")
++        content = []
++        for kind, v in parts:
++            content.append({"type": "text", "text": v} if kind == "text" else
++                           {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + _jpeg_b64(v)}})
++        r = _post(conf.get("url", "https://api.openai.com/v1/chat/completions"), {"authorization": f"Bearer {key}"},
++                  {"model": model, "max_tokens": int(conf.get("max_tokens", 1500)),
++                   "temperature": float(conf.get("temperature", 0.0)),
++                   "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]},
++                  timeout_s)
++        text = r["choices"][0]["message"]["content"]
++    else:
++        raise ValueError(f"vlm.provider {provider!r}: anthropic, openai or fake")
++    return text, time.monotonic() - t0
++
++
++def parse(text):
++    """The first {...} JSON object in the model's text (code fences allowed). -> dict, or raises ValueError."""
++    t = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
++    start = t.find("{")
++    if start < 0:
++        raise ValueError("no JSON object in the answer")
++    obj, _ = json.JSONDecoder().raw_decode(t[start:])
++    if not isinstance(obj, dict):
++        raise ValueError("the answer is not a JSON object")
++    return obj
+diff --git a/packages/deploy/deploy/policies/point_track.py b/packages/deploy/deploy/policies/point_track.py
+index 11e0d6e..0d3eee6 100644
+--- a/packages/deploy/deploy/policies/point_track.py
++++ b/packages/deploy/deploy/policies/point_track.py
+@@ -176,6 +176,7 @@ class PointTrackPolicy(Policy):
+         self.grasp_ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
+         gp = pc.get("grasp") or {}
+         self.g_on, self.g_off = float(gp.get("close_above", 0.6)), float(gp.get("open_below", 0.4))
++        self.g_off_conf = self.g_off
+         if not 0.0 <= self.g_off <= self.g_on <= 1.0:
+             raise ValueError(f"policy.grasp: need 0 <= open_below ({self.g_off}) <= close_above ({self.g_on}) <= 1")
+         self.g_close_s, self.g_open_s = float(gp.get("close_s", 1.0)), float(gp.get("open_s", 1.0))
+@@ -344,7 +345,9 @@ class PointTrackPolicy(Policy):
+         self.ticks, self.last_chunk = 0, None
+ 
+     # --- live tuning (policy_node "set {json}", the GUI's Policy card) ---
+-    TUNABLE = ("window_s", "k", "lookahead_s", "replan_every", "time_scale")
++    # + the VLM coach's skill edits (deploy/coach): the grasp threshold and the pre-grasp palm offset's y / z (m)
++    TUNABLE = ("window_s", "k", "lookahead_s", "replan_every", "time_scale", "close_above", "pre_offset_y",
++               "pre_offset_z")
+ 
+     def replan_ticks(self):
+         """replan_every counts plan steps: that many training-data steps played, i.e. replan_every * time_scale ticks."""
+@@ -353,7 +356,9 @@ class PointTrackPolicy(Policy):
+     def params(self):
+         """The ensemble settings in use (policy_node reports them in /policy/state)."""
+         return {"window_s": self.ensembler.window_s, "k": self.ensembler.k, "lookahead_s": self.lookahead,
+-                "replan_every": self.replan_every, "time_scale": self.time_scale}
++                "replan_every": self.replan_every, "time_scale": self.time_scale,
++                "close_above": self.g_on, "pre_offset_y": float(self.pre_offset[1]),
++                "pre_offset_z": float(self.pre_offset[2])}
+ 
+     def set_params(self, d):
+         """Change ensemble settings while running; checks every value before applying any. -> params()."""
+@@ -372,10 +377,19 @@ class PointTrackPolicy(Policy):
+             raise ValueError(f"lookahead_s must be in [0, {horizon:g}] s (the chunk's length)")
+         if new["replan_every"] != int(new["replan_every"]) or not 1 <= new["replan_every"] <= self.t_out:
+             raise ValueError(f"replan_every must be a whole number of plan steps in [1, {self.t_out}]")
++        if not self.pre_from < new["close_above"] <= 1.0:
++            raise ValueError(f"close_above must be in (pre_offset.from_p = {self.pre_from}, 1]")
++        for key in ("pre_offset_y", "pre_offset_z"):
++            if not -0.05 <= new[key] <= 0.05:
++                raise ValueError(f"{key} must be in [-0.05, 0.05] m")
+         for e in (self.ensembler, self.grasp_ensembler, self.done_ensembler):
+             e.window_s, e.k = new["window_s"], new["k"]
+         self.lookahead, self.replan_every = new["lookahead_s"], int(new["replan_every"])
+         self.time_scale = new["time_scale"]
++        # hysteresis kept valid: open_below = the configured one, at most close_above - 0.1
++        self.g_on = new["close_above"]
++        self.g_off = max(0.0, min(self.g_off_conf, self.g_on - 0.1))
++        self.pre_offset[1], self.pre_offset[2] = new["pre_offset_y"], new["pre_offset_z"]
+         return self.params()
+ 
+     def act(self, obs):
+diff --git a/packages/deploy/deploy/station/app.py b/packages/deploy/deploy/station/app.py
+index 2b78f25..351a9b9 100644
+--- a/packages/deploy/deploy/station/app.py
++++ b/packages/deploy/deploy/station/app.py
+@@ -49,6 +49,7 @@ CARDS = {
+     "deploy.station.views.robot3d:Robot3DDock": (1, 1, 1, 1),     # arm | hand under the cameras, own height
+     "deploy.station.views.hand:HandDock": (1, 2, 1, 1),
+     "deploy.station.views.live:LiveValuesDock": (2, 1, 1, 2),     # under arm | hand: takes the health card's extra
++    "deploy.station.views.coach:CoachDock": (3, 0, 1, 3),         # VLM coach (config/vlm_coach.yaml), full width
+ }
+ 
+ 
+diff --git a/packages/deploy/deploy/station/views/coach.py b/packages/deploy/deploy/station/views/coach.py
+new file mode 100644
+index 0000000..d2e5f6f
+--- /dev/null
++++ b/packages/deploy/deploy/station/views/coach.py
+@@ -0,0 +1,309 @@
++"""VLM coach card: runs the optional AI recovery experiment (Task X brief, slides 8-9) from the station GUI.
++
++Flow per case: New case (method vlm | fixed, start settings sent to the policy) -> Home, Start as usual -> frames are
++captured automatically while Running (every capture.auto_s, at the grasp onset, 2 s after the run ends; Capture frame
++adds one by hand) -> mark the outcome -> failed: Propose correction (vlm: the frames go to the model; fixed: the next
++edit of baseline_order) -> the validated edit is sent to policy_node ("set {json}") -> reset the scene to the same
++layout, Home, Start -> ... Logs: runs/vlm/<case>/<method>/ (deploy/coach/session.py). Config: config/vlm_coach.yaml
++($IMITATE_VLM_COACH overrides).
++"""
++import json
++import os
++import shutil
++import threading
++import traceback
++from pathlib import Path
++
++import yaml
++from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QLineEdit, QPlainTextEdit,
++                               QVBoxLayout, QWidget)
++
++from deploy import config as cfg
++from deploy.coach.annotate import annotate
++from deploy.coach.session import CoachSession
++from deploy.ros_util import image_to_numpy
++from deploy.station import theme
++from deploy.station.views.base import StationCard
++from deploy.station.views.controls import flow, muted
++
++STALE_S = 1.0
++END_DELAY_S = 2.0      # the "end" frame: this long after the run stops (did the cube stay in the tray?)
++
++
++def load_coach_conf():
++    path = cfg.resolve(os.environ.get("IMITATE_VLM_COACH", "config/vlm_coach.yaml"))
++    conf = yaml.safe_load(Path(path).read_text())
++    conf["runs_dir"] = str(cfg.resolve(conf.get("runs_dir", "runs/vlm")))
++    if conf.get("reference_dir"):
++        conf["reference_dir"] = str(cfg.resolve(conf["reference_dir"]))
++    return conf, path
++
++
++class CoachDock(StationCard):
++    TITLE = "VLM coach"
++    MIN_PERIOD_S = 0.1
++
++    def __init__(self, ctx):
++        super().__init__(ctx)
++        w = QWidget()
++        lay = QVBoxLayout(w)
++        lay.setContentsMargins(0, 0, 0, 0)
++        lay.setSpacing(8)
++        self.session, self.worker, self.worker_out = None, None, None
++        self.prev_status, self.run_t0, self.run_s, self.last_auto, self.prev_grasp_on = None, None, None, 0.0, False
++        self.end_due = None
++        try:
++            self.conf, self.conf_path = load_coach_conf()
++            self.session = CoachSession(self.conf, self.conf["runs_dir"])
++        except Exception as e:  # noqa: BLE001
++            lay.addWidget(QLabel(f"VLM coach not available: {e}"))
++            self.setWidget(w)
++            return
++        cams = ctx.cameras
++        self.cam = (self.conf.get("capture") or {}).get("camera") or (cams[0] if cams else None)
++        self.auto_s = float((self.conf.get("capture") or {}).get("auto_s", 1.0))
++
++        g = QGridLayout()
++        g.setHorizontalSpacing(12)
++        g.setVerticalSpacing(4)
++        self.case_name = QLineEdit("case1")
++        self.method = QComboBox()
++        self.method.addItems(["vlm", "fixed"])
++        g.addWidget(muted("Case"), 0, 0)
++        g.addWidget(self.case_name, 0, 1)
++        g.addWidget(muted("Method"), 1, 0)
++        g.addWidget(self.method, 1, 1)
++        self.start_sb = {}
++        nominal = self._nominal()
++        for r, name in enumerate(self.session.space.enabled, start=2):
++            s = self.session.space.specs[name]
++            sb = QDoubleSpinBox()
++            sb.setDecimals(3)
++            sb.setRange(s.lo * s.scale, s.hi * s.scale)
++            sb.setSingleStep(s.step * s.scale)
++            sb.setValue(nominal[name] * s.scale)
++            sb.setToolTip("start value of this case (a perturbation = a value away from the nominal one)")
++            g.addWidget(muted(f"Start {name}{s.unit}"), r, 0)
++            g.addWidget(sb, r, 1)
++            self.start_sb[name] = sb
++        g.setColumnStretch(1, 1)
++        lay.addLayout(g)
++
++        self.b_new = theme.button("New case")
++        self.b_new.clicked.connect(self.new_case)
++        self.b_cap = theme.button("Capture frame")
++        self.b_cap.clicked.connect(lambda: self.capture("manual"))
++        self.auto = QCheckBox("Auto-capture while Running")
++        self.auto.setChecked(True)
++        lay.addWidget(flow([self.b_new, self.b_cap, self.auto]))
++        self.b_ok, self.b_fail = theme.button("Outcome: success"), theme.button("Outcome: fail", kind="danger")
++        self.b_ok.clicked.connect(lambda: self.outcome("success"))
++        self.b_fail.clicked.connect(lambda: self.outcome("fail"))
++        self.b_prop = theme.button("Propose correction")
++        self.b_prop.clicked.connect(self.propose)
++        self.b_ref = theme.button("Save as reference")
++        self.b_ref.setToolTip("copy this attempt's selected frames to <runs_dir>/reference (a successful nominal run); "
++                              "then set reference_dir in vlm_coach.yaml and freeze it")
++        self.b_ref.clicked.connect(self.save_reference)
++        lay.addWidget(flow([self.b_ok, self.b_fail, self.b_prop, self.b_ref]))
++        self.state = QLabel()
++        self.state.setWordWrap(True)
++        lay.addWidget(self.state)
++        self.log = QPlainTextEdit()
++        self.log.setReadOnly(True)
++        self.log.setFont(theme.mono_font(11))
++        self.log.setMinimumHeight(160)
++        lay.addWidget(self.log)
++        lay.addWidget(theme.hint(f"Config {self.conf_path}; enabled edits {self.session.space.enabled}; "
++                                 f"camera {self.cam}; provider {self.conf.get('vlm', {}).get('provider')}."))
++        self.setWidget(w)
++        self._buttons()
++
++    # --- helpers -----------------------------------------------------------------------------------
++    def maybe_refresh(self, now):          # also when scrolled out of view: auto-capture must not stop
++        if now - self._last_refresh >= self.MIN_PERIOD_S:
++            self._last_refresh = now
++            self.refresh(now)
++
++    def _say(self, text):
++        self.log.appendPlainText(text)
++        self.ctx.events.add("info", "coach", text.splitlines()[0])
++
++    def _nominal(self):
++        live = (self.ctx.bridge.policy_state or {}).get("params") or {}
++        gp = self.ctx.conf["policy"].get("grasp") or {}
++        off = ((gp.get("pre_offset") or {}).get("offset_m") or [0.0, 0.0, 0.0])
++        conf = {"close_above": float(gp.get("close_above", 0.6)), "pre_offset_y": float(off[1]),
++                "pre_offset_z": float(off[2])}
++        return {n: float(live.get(n, conf.get(n, 0.0))) for n in self.session.space.specs}
++
++    def _send(self, params):
++        sub = {n: params[n] for n in self.session.space.enabled}
++        self.ctx.run_command("policy", "set " + json.dumps(sub))
++
++    def _hand_state(self):
++        d = self.ctx.bridge.latest_policy_debug()
++        if d is None or self.ctx.now() - d[0] > STALE_S:
++            return "", False
++        on, grip = bool(d[1].get("grasp_on", 0.0)), float(d[1].get("grip", 0.0))
++        state = ("closed" if grip >= 1.0 else "closing") if on else ("open" if grip <= 0.0 else "opening")
++        return state, on
++
++    def _overlay_data(self, now):
++        st = self.ctx.store
++
++        def fresh(key):
++            t, v = st.last(key)
++            return v if t is not None and now - t <= STALE_S else None
++        return {"objects": self.ctx.bridge.latest_objects(), "arm_pos": fresh("arm.pos"), "arm_quat": fresh("arm.quat"),
++                "hand_q": fresh("hand.q"), "robot_hand": self.ctx.robot_hand}
++
++    # --- actions -------------------------------------------------------------------------------------
++    def new_case(self):
++        if self.ctx.policy_status() not in ("idle", "fault", None):
++            return self._say("New case: stop the policy first.")
++        start = self._nominal()
++        for n, sb in self.start_sb.items():
++            start[n] = round(sb.value() / self.session.space.specs[n].scale, 9)
++        try:
++            c = self.session.new_case(self.case_name.text().strip() or "case", self.method.currentText(), start)
++        except Exception as e:  # noqa: BLE001
++            return self._say(f"New case failed: {e}")
++        self._send(c["params"])
++        self.log.clear()
++        self._say(f"Case {c['case']} / {c['method']} -> {c['dir']}\nStart settings {self.session._fmt(c['params'])} "
++                  "sent to the policy. Reset the scene, Home, Start.")
++
++    def capture(self, why):
++        s = self.session
++        if s is None or s.case is None or s.case["done"]:
++            return
++        if self.cam is None or self.cam not in self.ctx.cams:
++            return self._say(f"capture: no calibrated colour camera ({self.cam})")
++        latest = self.ctx.bridge.latest_image(f"{self.cam}.color")
++        if latest is None:
++            return self._say("capture: no frames")
++        now = self.ctx.now()
++        t = 0.0 if self.run_t0 is None else now - self.run_t0
++        hand_state, _ = self._hand_state()
++        c = s.case
++        header = f"{c['case']} {c['method']} attempt {c['attempt']}  t={t:.1f}s  hand {hand_state or '?'}"
++        try:
++            img, crop, _ = annotate(image_to_numpy(latest[0]), self.ctx.cams[self.cam], self._overlay_data(now), header)
++            p = s.add_frame(img, crop, t, why, hand_state)
++        except Exception as e:  # noqa: BLE001
++            return self._say(f"capture failed: {e}")
++        if why != "auto":
++            self._say(f"frame {Path(p).name}")
++
++    def outcome(self, what):
++        s = self.session
++        if s.case is None or s.case["done"] or len(s.case["attempts"]) == s.case["attempt"]:
++            return
++        if not s.frames:
++            return self._say("No frames for this attempt: run it first (or Capture frame).")
++        s.end_attempt(what, run_s=self.run_s)
++        self._say(f"Attempt {s.case['attempt']}: {what}" + (f" ({self.run_s:.1f} s)" if self.run_s else "")
++                  + (f"\nCase over: {s.case['result']}" if s.case["done"] else ""))
++
++    def propose(self):
++        if self.worker is not None or not self.session.can_propose():
++            return
++        self._say(f"Asking for a correction ({self.session.case['method']}) ...")
++
++        def job():
++            try:
++                self.worker_out = ("ok", self.session.decide())
++            except Exception as e:  # noqa: BLE001
++                self.worker_out = ("error", f"{e}\n{traceback.format_exc(limit=2)}")
++        self.worker_out = None
++        self.worker = threading.Thread(target=job, daemon=True)
++        self.worker.start()
++
++    def _decided(self):
++        kind, rec = self.worker_out
++        self.worker, self.worker_out = None, None
++        if kind == "error":
++            return self._say(f"decision failed: {rec}")
++        p = rec.get("proposal") or {}
++        v = rec["verdict"]
++        lines = [f"Decision {rec['decision']} ({rec['latency_s']} s): "
++                 f"{'VALID' if v['ok'] else 'INVALID'}{' (abstain)' if v['abstain'] else ''}: {v['reason']}"]
++        if isinstance(p, dict) and p.get("failure"):
++            lines.append(f"  diagnosis {p.get('failure')} (frames {p.get('evidence_frames')}): {p.get('reason', '')}")
++        c = self.session.case
++        if v["ok"] and not v["abstain"]:
++            self._send(c["params"])
++            lines.append(f"  applied -> {self.session._fmt(c['params'])}. Reset the scene (same layout), Home, Start.")
++        elif c["done"]:
++            lines.append(f"  case over: {c['result']}")
++        else:
++            lines.append("  slot used, settings unchanged: Propose correction again for the same attempt.")
++        self._say("\n".join(lines))
++
++    def save_reference(self):
++        s = self.session
++        if s.case is None or not s.case["attempts"] or s.case["attempts"][-1]["outcome"] != "success":
++            return self._say("Save as reference: needs an attempt marked success.")
++        frames = s.case["attempts"][-1]["frames"]
++        s.frames = frames
++        dst = Path(self.conf["runs_dir"]) / "reference"
++        dst.mkdir(parents=True, exist_ok=True)
++        for f in s.select_frames(max_crops=0):
++            shutil.copy(f["path"], dst / Path(f["path"]).name)
++        s.frames = []
++        self._say(f"Reference frames in {dst}: set reference_dir: {dst} in vlm_coach.yaml (then freeze it).")
++
++    # --- refresh -------------------------------------------------------------------------------------
++    def _buttons(self):
++        s = self.session
++        c = s.case if s else None
++        open_case = c is not None and not c["done"]
++        idle = self.ctx.policy_status() in ("idle", "fault", None)
++        busy = self.worker is not None
++        need_outcome = open_case and len(c["attempts"]) < c["attempt"]
++        self.b_new.setEnabled(idle and not busy)
++        self.b_cap.setEnabled(open_case)
++        self.b_ok.setEnabled(need_outcome and idle and not busy)
++        self.b_fail.setEnabled(need_outcome and idle and not busy)
++        self.b_prop.setEnabled(idle and not busy and s.can_propose())
++        if c is None:
++            self.state.setText("No case. Set the start values, then New case.")
++        else:
++            live = (self.ctx.bridge.policy_state or {}).get("params") or {}
++            in_use = ", ".join(f"{n}={live[n]:.4g}" for n in s.space.enabled if n in live) or "?"
++            self.state.setText(f"<b>{c['case']} / {c['method']}</b> attempt {c['attempt']}, corrections used "
++                               f"{c['slots_used']}/{s.budget}, frames {len(s.frames)}"
++                               f"{' · ASKING THE MODEL' if busy else ''}<br>case settings {s._fmt(c['params'])} · "
++                               f"policy reports {in_use}" + (f"<br><b>{c['result']}</b>" if c["done"] else ""))
++
++    def refresh(self, now):
++        if self.session is None:
++            return
++        status = self.ctx.policy_status()
++        c = self.session.case
++        armed = c is not None and not c["done"] and len(c["attempts"]) < c["attempt"]
++        if status == "running" and self.prev_status != "running":
++            self.run_t0, self.run_s, self.end_due, self.prev_grasp_on = now, None, None, False
++            if armed and self.auto.isChecked():
++                self.capture("start")
++                self.last_auto = now
++        elif status != "running" and self.prev_status == "running" and self.run_t0 is not None:
++            self.run_s = now - self.run_t0
++            self.end_due = now + END_DELAY_S if armed else None
++        if status == "running" and armed and self.auto.isChecked():
++            _, on = self._hand_state()
++            if on and not self.prev_grasp_on:
++                self.capture("onset")
++            self.prev_grasp_on = on
++            if now - self.last_auto >= self.auto_s:
++                self.last_auto = now
++                self.capture("auto")
++        if self.end_due is not None and now >= self.end_due:
++            self.end_due = None
++            if armed:
++                self.capture("end")
++        self.prev_status = status
++        if self.worker is not None and self.worker_out is not None:
++            self._decided()
++        self._buttons()
+diff --git a/packages/deploy/tools/vlm_offline.py b/packages/deploy/tools/vlm_offline.py
+new file mode 100644
+index 0000000..c32c69f
+--- /dev/null
++++ b/packages/deploy/tools/vlm_offline.py
+@@ -0,0 +1,114 @@
++"""The VLM coach without ROS or the robot: one decision on frames saved earlier (or synthetic ones).
++
++  # the real model on the frames of a logged attempt (ANTHROPIC_API_KEY set): prompt, answer and verdict printed
++  python tools/vlm_offline.py --frames runs/vlm/case1/vlm/attempt_1 --param pre_offset_y=0.0
++  # plumbing only: synthetic frames (cube, palm 1.5 cm off in +y, axes), provider fake
++  python tools/vlm_offline.py --synthetic --provider fake
++  # the fixed-order baseline's first two proposals
++  python tools/vlm_offline.py --synthetic --method fixed
++
++Logs go to <runs_dir>/offline/ (like a GUI case).
++"""
++import argparse
++import sys
++from pathlib import Path
++
++import cv2
++import numpy as np
++import yaml
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from deploy.coach.annotate import annotate  # noqa: E402
++from deploy.coach.session import CoachSession  # noqa: E402
++from deploy.vision.camera_model import CameraModel  # noqa: E402
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++class _FakeHand:
++    """keypoints() like kinematics RobotHand: palm triangle 4 cm above the given centre, fingertips around it."""
++    def __init__(self, centre):
++        self.c = np.asarray(centre, float)
++
++    def keypoints(self, pos, quat, q, human=False):
++        c = self.c
++        tips = c + np.array([[-0.03, 0.02, -0.02], [-0.01, 0.04, -0.02], [0.0, 0.045, -0.02], [0.01, 0.04, -0.02],
++                             [0.025, 0.035, -0.02]])
++        palm = c + np.array([[0.0, -0.03, 0.04], [-0.02, 0.015, 0.04], [0.02, 0.015, 0.04]])
++        return np.vstack([tips, palm])
++
++
++def synthetic_frames(n=5, offset_y=0.015):
++    """Frames of a fake attempt: a grey table, the cube at (0.5, 0, 0), the palm approaching it 1.5 cm off in +y."""
++    W, H = 640, 480
++    K = np.array([[600.0, 0, W / 2], [0, 600.0, H / 2], [0, 0, 1]])
++    T_base_cam = np.eye(4)                         # camera 60 cm above the cube, looking down, image u ~ base +y
++    T_base_cam[:3, :3] = np.array([[0, 1, 0], [1, 0, 0], [0, 0, -1]], float)
++    T_base_cam[:3, 3] = [0.5, 0.0, 0.6]
++    cam = CameraModel("fake", K, np.zeros(5), (W, H), T_base_cam)
++    rng = np.random.default_rng(0)
++    cube = np.array([0.5, 0.0, 0.0]) + rng.uniform(-0.02, 0.02, (200, 3)) * [1, 1, 0] + [0, 0, 0.02]
++    tray = np.array([0.5, 0.2, 0.0]) + rng.uniform(-0.08, 0.08, (300, 3)) * [1, 1, 0]
++    xyz = np.vstack([cube, tray])
++    ids = np.r_[np.zeros(200, int), np.ones(300, int)]
++    out = []
++    for i, s in enumerate(np.linspace(0, 1, n)):
++        img = np.full((H, W, 3), 170, np.uint8)
++        P = cam.from_base(cube)
++        uv = cam.project(P)
++        u0, v0 = np.nanmin(uv, 0).astype(int)
++        u1, v1 = np.nanmax(uv, 0).astype(int)
++        cv2.rectangle(img, (u0, v0), (u1, v1), (200, 60, 30), -1)           # the "real" cube (RGB)
++        centre = np.array([0.5, offset_y, 0.25 - 0.2 * s])
++        data = {"objects": (0, 0, xyz, ids), "arm_pos": np.zeros(3), "arm_quat": np.array([0, 0, 0, 1.0]),
++                "hand_q": np.zeros(17), "robot_hand": _FakeHand(centre)}
++        full, crop, _ = annotate(img, cam, data, f"synthetic t={2.0 * i:.1f}s")
++        out.append((full, crop, 2.0 * i, "onset" if i == n - 2 else "auto", "closing" if i >= n - 2 else "open"))
++    return out
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("--config", default=str(ROOT / "config/vlm_coach.yaml"))
++    ap.add_argument("--frames", help="a folder of annotated .jpg frames (e.g. an attempt_<k> folder)")
++    ap.add_argument("--synthetic", action="store_true")
++    ap.add_argument("--method", default="vlm", choices=["vlm", "fixed"])
++    ap.add_argument("--provider", help="override vlm.provider (fake = no network)")
++    ap.add_argument("--param", action="append", default=[], help="start value, e.g. pre_offset_y=0.0 (SI units)")
++    ap.add_argument("--decisions", type=int, default=1)
++    a = ap.parse_args()
++    conf = yaml.safe_load(Path(a.config).read_text())
++    if a.provider:
++        conf.setdefault("vlm", {})["provider"] = a.provider
++    if conf.get("reference_dir"):
++        conf["reference_dir"] = str(ROOT / conf["reference_dir"])
++    runs = ROOT / conf.get("runs_dir", "runs/vlm") / "offline"
++    s = CoachSession(conf, runs)
++    start = {"close_above": 0.5, "pre_offset_y": 0.0, "pre_offset_z": 0.0}
++    for kv in a.param:
++        k, v = kv.split("=")
++        start[k] = float(v)
++    s.new_case("synthetic" if a.synthetic else Path(a.frames).name, a.method, start)
++    print("case dir:", s.dir)
++    for d in range(a.decisions):
++        if a.synthetic:
++            for full, crop, t, why, hand in synthetic_frames():
++                s.add_frame(full, crop, t, why, hand)
++        else:
++            for i, p in enumerate(sorted(q for q in Path(a.frames).glob("*.jpg") if not q.stem.endswith("_crop"))):
++                cp = p.with_name(p.stem + "_crop.jpg")
++                why = p.stem.split("_", 1)[1] if "_" in p.stem else "auto"
++                s.add_frame(cv2.imread(str(p)), cv2.imread(str(cp)) if cp.exists() else None, float(i), why)
++        s.end_attempt("fail")
++        if not s.can_propose():
++            break
++        rec = s.decide()
++        print(f"\ndecision {rec['decision']} ({rec['latency_s']} s): {rec['verdict']}")
++        print("answer:", (rec.get("raw") or rec.get("error") or "")[:1500])
++        if s.case["done"]:
++            break
++    print("\nresult:", s.case["result"] or "open", "· settings now", s._fmt(s.case["params"]))
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.43.0
+
