@@ -1,0 +1,19 @@
+# The hand for deploy/policies/scripted_pick.py. Joints in deg (kinematics.hand.JOINT_NAMES; the wrist is ignored, it
+# stays at policy.retarget.wrist_deg). Postures recorded on the hand 2026-12-10 (branch hard-coded, grasp_poses.yaml).
+#
+# object_in_palm_m: the cube's centre in the palm frame when grasped (+x index -> pinky, +y out of the palm, +z along
+# the fingers). NOT the recorded value [0.0, 0.065, 0.052]: by the hand's kinematics the recorded posture closes the
+# thumb at z 0.082 and the fingers at z 0.11-0.13, so a cube centred at 0.052 is not between them; the demos have it at
+# about [0.01, 0.05, 0.12]. This value is the middle of that gap, with the open thumb clear of the table.
+# Not tested on the robot: tune it first.
+object_in_palm_m: [0.0, 0.083, 0.104]
+open:
+  joints_deg: {thumb_cmc: -20.76, thumb_abd: -8.11, thumb_mcp: 22.92, thumb_dip: 3.92,
+               index_abd: 17.95, index_mcp: 35.27, index_pip: 6.39, middle_abd: 2.75, middle_mcp: 34.59,
+               middle_pip: 11.17, ring_abd: -6.96, ring_mcp: 38.29, ring_pip: -12.1, pinky_abd: -4.12,
+               pinky_mcp: 26.9, pinky_pip: -8.78}
+grasp:
+  joints_deg: {thumb_cmc: 11.1, thumb_abd: -8.1, thumb_mcp: 25.0, thumb_dip: 4.5,
+               index_abd: -3.9, index_mcp: 66.1, index_pip: 6.7, middle_abd: -16.9, middle_mcp: 56.5,
+               middle_pip: 15.3, ring_abd: -7.0, ring_mcp: 53.1, ring_pip: 12.3, pinky_abd: -4.1,
+               pinky_mcp: 53.0, pinky_pip: 6.9}

@@ -1,0 +1,6 @@
+# The comparison for config/station_scripted.yaml: one successful run's waypoints replayed, wherever the cube and tray
+# are. Make config/fixed_waypoints.yaml first (tools/trials.py nominal). Everything else is shared.
+extends: station_scripted.yaml
+policy:
+  scripted:
+    method: fixed

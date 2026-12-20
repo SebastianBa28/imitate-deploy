@@ -1,0 +1,106 @@
+# Pick and place from one Aria demonstration, no learned model (deploy/policies/scripted_pick.py). Only what differs from station.yaml:
+#   IMITATE_DEPLOY_CONFIG=config/station_scripted.yaml pixi run --as-is -e pose real-fp
+# One run: Home, then Start (it finds the objects itself). After each run: tools/trials.py label.
+# Offline check without robot, ROS or GPU: python tools/scripted_dryrun.py
+extends: station.yaml
+policy:
+  plugin: deploy.policies.scripted_pick:ScriptedPickPolicy
+  checkpoint: null
+  scripted:
+    method: aria                    # aria: the demonstrated skill, on the cube and tray where they are now;
+                                    # fixed: the comparison, waypoints replayed (config/station_fixed.yaml)
+    skill_file: config/skill_aria.yaml          # from tools/extract_skill.py
+    waypoints_file: config/fixed_waypoints.yaml # from tools/trials.py nominal
+    hand_file: config/scripted_grasp.yaml   # open / grasp postures and where the cube sits in the hand
+    squeeze_deg: 10.0               # finger joints commanded this much past the grasp posture: the grip force
+    finger_yaw_deg: 0.0             # preferred finger direction (0 = away from the robot base); the closest cube
+                                    # face to it is used
+    max_yaw_deg: 60.0               # ... if it is within this of the preference (at least 45: there is always one)
+    min_approach_deg: 60.0          # the demonstrated approach is made at least this steep (90 = straight down)
+    # arm
+    # Speeds (2026-12-13; before: 0.15 m/s, 30 deg/s, aim and place at slow_m_s, transport / place corrected to
+    # precise_tol_m, verify 3 s). The grasp's accuracy is kept: descend and the close as they were, aim still
+    # corrected to precise_tol_m before descending (only its way there faster).
+    speed_m_s: 0.22                 # peak speed of the free moves (rise, above, lift, transport, retreat)
+    slow_m_s: 0.07                  # put_down; close to the object
+    descend_m_s: 0.10               # the last 4.5 cm onto the object, then corrected to precise_tol_m (null: slow_m_s)
+    aim_m_s: 0.12                   # to the aim point 4.5 cm before the object (null: slow_m_s)
+    place_m_s: 0.12                 # lowering into the tray / bowl (null: slow_m_s)
+    speed_deg_s: 45.0
+    carry_clear_m: 0.03             # hand and cube above the box rim while travelling
+    place_clear_m: 0.02             # hand above the tray's rim (or its floor) when letting go ...
+    place_floor_m: 0.01             # the cube is let go at least this far above the tray's floor
+    place_wall_m: 0.03              # ... parts of the hand inside the tray this far from its walls
+    start_at_home: true             # Start refuses unless the arm is at arm.home: the same start pose for every run
+    retreat_m: 0.08
+    # The real arm settles off its command, steadily (1-2 s of lag, then 6-13 mm / 3-10 deg that stay, depending on
+    # the pose: 2026-12-12). At the grasp point, ~20 cm from the flange, that is 3-4 cm: the precise moves (PRECISE in
+    # scripted_pick.py: aim, descend, transport, place) are corrected at the grasp point until it is there.
+    aim_back_m: 0.045               # `aim` stops this far back along the approach from the grasp, clear of the cube,
+                                    # and is corrected there; `descend` keeps that correction (and corrects further)
+    reach_tol_m: 0.025              # a move is done when the flange is this close ...
+    reach_tol_deg: 20.0
+    precise_tol_m: 0.005            # ... a precise one when the grasp point is this close
+    precise_tol_deg: 3.0
+    place_tol_m: 0.012              # transport / place: corrected only to this (cube 57 mm, tray 295 x 195, bowl 200 mm)
+    place_tol_deg: 6.0
+    settled_s: 0.3                  # corrected only once the arm has settled: moved less than settled_mm /
+    settled_mm: 1.0                 # settled_deg over settled_s ...
+    settled_deg: 0.2
+    correct_every_s: 0.6            # ... at most this often ...
+    correct_gain: 0.8               # ... by this share of the remaining error at the grasp point ...
+    max_correction_m: 0.07          # ... in all at most this much
+    max_correction_deg: 15.0
+    step_timeout_s: 5.0             # the run stops if a move hasn't arrived this long after its profile ended
+    precise_timeout_s: 12.0         # ... a precise one (several corrections, each after the arm has settled)
+    # hand
+    close_s: 1.0
+    open_s: 1.0
+    settle_s: 0.5
+    table_clear_m: 0.005            # refuse a grasp that brings a finger joint or tip closer to the table
+    box_clear_m: 0.02               # ... or within this of the box
+    # cube and box
+    cube_index: 0                   # vision.prompts order
+    box_index: 1
+    locate_s: 1.0                   # poses averaged over this before the arm moves
+    locate_timeout_s: 5.0
+    steady_mm: 5.0                  # refuse to start if they move more than this
+    max_tilt_deg: 15.0
+    max_height_diff_m: 0.03         # refuse if cube and box (or cube and table_z_m) are further apart in height
+    table_z_m: -0.014               # table height, base frame. The cube stands on it whatever the tracker says; null =
+                                    # the higher of the tracked undersides. -0.014: the Dec 11 calibration's table plane
+                                    # near x 0.5, y 0 (-10.5 mm) less the 3.5 mm the real table is below it (sim2real
+                                    # touch test, 2026-12-12). Redo after a new hand-eye calibration.
+    check_lift: true                # after the lift: is the tracked cube still on the table? (= missed, retry)
+    check_s: 0.6                    # poses collected (median) at the top of the lift, arm held
+    miss_height_m: 0.025            # missed = tracked cube within this of its height when picked (2026-12-12: misses
+                                    # 0-3 mm, held cubes 49+ mm: tracked only part of the way up while in the hand)
+    retrack_m: 0.015                # after a miss the tracked cube this far from where it was picked: register the
+                                    # objects again (from where the hand is) instead of trusting the tracker (it can stay
+                                    # where the hand dragged it: 23-31 mm after the misses of 2026-12-12)
+    relocate_timeout_s: 5.0         # a retry from where the hand is gives up after this (detect: detect_timeout_s) and
+                                    # goes back to the start pose to detect there
+    max_retries: 2
+    time_limit_s: 90.0              # a trial's limit: no retry unless this much is left:
+    retry_needs_s: 35.0             # ... from the check to verify, retry from where the hand is (estimate)
+    redetect_needs_s: 50.0          # ... same, registering the objects again first
+    verify_s: 1.0                   # at the end: is the cube still in the tray after this?
+    detect_min_s: 2.0               # object poses older than this after asking the tracker for new ones are ignored
+    reuse_registration_s: 120.0     # Start within this of a Track objects (made since the last run) skips registering again (null: never)
+    home_tol_m: 0.04                # Start needs the arm this close to arm.home (after Home it settles up to
+    home_tol_deg: 15.0              # 8 mm / 10 deg off, like every pose: 10 deg refused it, 2026-12-13)
+    detect_timeout_s: 30.0          # segmentation + registration of both objects
+    runs_file: .cache/scripted_runs.jsonl   # one line per run; null = off
+vision:
+  fp:
+    agree_mm: 25.0                  # station.yaml 15 / 10: oak and oak_1 put the cube 10-15 mm apart (and turned), at
+    agree_deg: 30.0                 # the limits, so it flipped between their average and one camera (5-8 mm jumps,
+                                    # 2026-12-12; a camera left out is restarted from the other's pose, so it
+                                    # keeps crossing the limit). Metrics: tracker diff.<prompt> = [mm, deg] apart.
+station:
+  profiles:                         # the Policy card's "Task" choice: the policy and the tracker load that config
+    "Cube → cardboard box": config/station_scripted.yaml       # (in place, idle only), then Track objects
+    "Cube → metal bowl": config/station_scripted_cube_bowl.yaml   # pick from the cube demo, place from the tin's
+    "Tin → metal bowl": config/station_scripted_tin.yaml
+    "Tin → cardboard box": config/station_scripted_tin_tray.yaml   # pick from the tin demo, place from the cube's
+    "Red Bull → pour into metal bowl": config/station_scripted_pour.yaml   # task: pour, from the pouring demo

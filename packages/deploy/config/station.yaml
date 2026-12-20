@@ -1,0 +1,229 @@
+# Robot station config, read by every node in packages/deploy (deploy/config.py).
+# Paths are relative to packages/deploy/. Override the whole file with IMITATE_DEPLOY_CONFIG=/path.yaml
+
+hand:
+  config: config/orca/config.yaml   # orca_core config (must be named config.yaml); orca_core reads/writes
+                                    # calibration.yaml next to it (gitignored, back it up outside git)
+  state_hz: 100
+
+arm:
+  # every policy arm target is clipped to this box (m, in ARM_FRAME); no step or lead limit
+  # the box only clips the FLANGE target; the L bracket hangs ~19-24 cm below the flange, so z 0.05 lets it reach the table
+  workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
+  # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Read from /right/arm/end_effector_pose at the
+  # robot 2026-12-10 (L bracket); arm joints [2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4] deg; ORCA wrist measured
+  # -35.0 deg (commanded policy.retarget.wrist_deg -37.0).
+  home: [0.3059, -0.0295, 0.3102, 0.8587, -0.0068, -0.5125, -0.0016]
+  # previous: 2026-12-10, wrist -37.0:       [0.2201, -0.1864, 0.2463, 0.928, -0.0098, -0.3687, -0.0521]
+  #           2026-12-10 16:40, wrist -37.0: [0.2972, -0.0262, 0.3674, 0.9212, -0.0078, -0.3876, 0.0323]
+  #           2026-12-09, wrist -9.1:        [0.2079, -0.0177, 0.3763, 0.993, -0.0388, -0.0864, 0.0708]
+  stale_s: 0.2                      # policy stops if the arm pose is older than this
+  # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg), URDF rpy]; kinematics.hand_points.flange_to_palm.
+  # 2026-12-09: 90 deg L bracket Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): the leg's OUTER face on the flange
+  # (ISO 9409 50 mm, 4xM6 pattern), bracket rotated 270 deg about the flange z; the old 8 mm adapter on the base
+  # plate's INNER face (centred by the boss), adapter at 180 deg so the ORCA wrist axis is parallel to the bracket
+  # walls. Picked on an oak_1 frame: the bracket mesh overlaps the real bracket, finger tips 5.4 px (wrist ~5 deg).
+  # (if the adapter sits on the boss top instead of the plate face, x is 5 mm less: -0.09312)
+  T_flange_mount: [-0.09812, 0.0, 0.08196, 90.0, 0.0, 90.0]
+  # wrong guesses the same day: plate on the flange [-0.0488, -0.0488, 0.1123, -45.0, 90.0, 0.0] (bracket flipped)
+  # before (adapter straight on the flange; 45 deg yaw confirmed by eye 2026-11-28):
+  # T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
+  # mount hardware drawn in the GUI's Robot 3D view (deploy.station.robot_model.load_parts); [] without any.
+  # mesh: binary STL (mesh_scale: units -> m); parent: flange | mount (the ORCA mount face above); T: the part's mesh
+  # frame in the parent frame [x, y, z (m), roll, pitch, yaw (deg)].
+  parts:
+    - name: bracket                 # Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): leg outer face on the flange
+      mesh: assets/robot/bracket.stl  # (mesh y = +90.2 mm, pattern centre at mesh x 0, z 39.82 mm), 270 deg yaw
+      mesh_scale: 0.001
+      parent: flange
+      T: [-0.03982, 0.0, 0.0902, -90.0, 0.0, -90.0]
+    - name: adapter                 # FrankaConnector.step (8 mm, 4xM6 on 50 mm + bore over the bracket's boss): its
+      mesh: assets/robot/adapter.stl  # top face (z = 0) is the ORCA mount face, bottom (z = -8 mm) on the bracket
+      mesh_scale: 0.001
+      parent: mount
+      T: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+cameras:                            # the OAK-D Pros (contract.CAMERAS), all opened by deploy/nodes/oak_node.py
+  # From raw_data/calib/cams_dec09 + handeye_dec09 (debug branch packages/calibrate, 2026-12-09; also in
+  # imitate-data/raw_data/calib/cams_dec09); recopy after recalibrating.
+  cam_world_calib: config/cam_world_calib.json    # scene_calib.py (ChArUco board on the table): per camera
+                                                  # T_world_cam, K, distortion, depth correction
+  world_base_calib: config/world_base_calib.json  # scene_handeye.py (AprilTag on the flange): T_base_world
+  # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
+  # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
+  mxid: {oak: "1844301041F9AC0F00", oak_1: "19443010914B9A2E00"}
+  use: [oak_1]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
+  label: {oak: Back, oak_1: Side}   # names the dashboard shows
+  # fixed focus per camera: {name: {position: 0..255, focal_scale: S}}; missing = the factory position (oak 122,
+  # oak_1 130) and its factory K. Both numbers come from tools/focus_probe.py (debug branch) (focal_scale = the focal length at
+  # `position` / at the factory position, measured on a still board). A change needs calib-cams and calib-handeye.
+  # oak_1 2026-12-08: 116 = sharp at mid range; focal_scale measured twice (0.98502 at 231 px radius, 0.98442 at 97 px)
+  # oak_1 2026-12-09: 122; focal_scale NOT measured yet: 0.99144 = linear between 116 (0.98502) and the factory 130 (1.0);
+  # replace it with focus_probe's `m` measurement (and recalibrate). Calibrated with it: raw_data/calib/cams_dec09
+  # 2026-12-10: factory focus for both (as calibrated on foundationpose that day; oak_1 was at 122, focal_scale 0.99144)
+  lens: {}
+  width: 960                        # colour: the full sensor (binned 1352x1012, ~63 x 50 deg) resized to this; 4:3,
+  height: 720                       # width a multiple of 16. Depth (640x400 stereo) is aligned to it on the camera
+  fps: 30
+  ir_projector_ma: 800              # IR dot projector, 0 = off; as in the in-scene recordings (with it off,
+                                    # depth on the plain table read 4-8 % too far)
+
+vision:                             # object tracker (GPU)
+  enabled: true                     # true: the `real` launch also starts the tracker (tracker:= overrides)
+  backend: foundationpose           # foundationpose: deploy/nodes/fp_tracker_node.py (pixi `pose` env: real-fp)
+                                    # cotracker: deploy/nodes/tracker_node.py (pixi `station` env: real-vision)
+  device: cuda
+  cameras: [oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
+  prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
+  n_points: [200, 300]              # slots per object, as in the dataset (2026-12-08: 200 cube + 300 tray = 500)
+  segment:
+    dino_model: IDEA-Research/grounding-dino-base
+    sam_backend: transformers       # transformers (downloads facebook/sam2.1-hiera-large once) | ultralytics (uv env)
+    sam_model: facebook/sam2.1-hiera-large
+    box_thr: 0.5
+    box_max_area: 0.5               # skip boxes over half the image (a hand over the box can make DINO box the table)
+  fp:                               # FoundationPose (deploy/vision/fp_tracker.py)
+    objects: [cube, tray]           # mesh per prompt: config/meshes/<name>.obj + <name>_points.npy (the slots)
+    mesh_dir: config/meshes
+    reg_iter: 5                     # refinement iterations at registration (~4 s per object)
+    track_iter: 2                   # per frame (~38 ms for both objects on the RTX 5060)
+    max_fps: 30                     # tracked frames per second at most (0 = every frame the worker can take)
+    fit_tol_m: 0.015                # fit = share of the rendered object the measured depth confirms within this
+    fit_min: 0.5                    # a camera counts as good above this; below it for lost_s -> status "lost"
+    agree_mm: 15.0                  # two good cameras agreeing within these are averaged (else the best wins)
+    agree_deg: 10.0
+    drop_weak: false                # true: publish NaN for an object whose best fit is below fit_min
+    switch_margin: 0.15             # when one camera wins: another takes over only with a fit this much higher
+  tracker:                          # CoTracker (backend: cotracker)
+    hub_dir: ~/.cache/torch/hub/facebookresearch_co-tracker_main   # local CoTracker code + scaled_online.pth
+    fps: 10                         # frames tracked per camera per second (the training data: 10)
+    max_lag_s: 0.6                  # the worker may fall this far behind the newest frame (catching up on frames
+                                    # missed during a window call) before ticks are dropped (deploy/vision/schedule.py)
+    max_side: 512
+    amp: bf16                       # bf16 | fp16 | none
+    speculative_every: 0            # extra estimates every n frames between windows (0 = one per 8 frames);
+                                    # each costs a full window call (~250 ms bf16 on an RTX 4060 Ti)
+  queries: {cross_camera: true, depth_tol_m: 0.008, depth_tol_rel: 0.01, mask_dilate_px: 3}
+  fusion: {gate_m: 0.02, max_dt_s: 0.1}
+  lift_radius_px: 4                 # depth window half-size at 960x720 (same pixel scale as the old 960x540)
+  z_range_m: [0.15, 1.5]
+  depth_correction: true            # cam_world_calib.json depth_correction per camera
+  stale_s: 2.0                      # policy faults if the object points are older (commit-only: ~0.8 s refresh + compute)
+  lost_s: 2.0                       # tracker status "lost" when an object has no tracked point for this long
+
+policy:
+  hz: 10
+  plugin: deploy.policies.point_track:PointTrackPolicy   # module:Class implementing deploy.policies.base.Policy
+  # Dec 10 fingertip policies (AINA, 5 fingertips, FoundationPose object points; USB deploy_fingertip_policies.md).
+  # Closed-loop pre-grasp success (kinematic, 50 scenes): fp_overhead_tips ep1900 76 %, fp_final_tips ep200 64 %
+  # strict / 92 % calibrated; their aina_best.pt (= tips_aina_best / wrist_aina_best) 46 % / 62 %. checkpoints/ is
+  # gitignored. The Dec 9 8-keypoint models need keypoints: 8, object_slots: random, chunk.mode: ensemble.
+  checkpoint: checkpoints/lab_hold_all8_objid.pt
+  #checkpoint: checkpoints/fp_final_tips_aina_ep200.pt
+  uses_arm: true
+  stale_s: 0.2                      # policy stops if the hand state is older than this
+  model:                            # PointTrackPolicy (deploy/policies/point_track.py): must match the training
+    # the network: deploy.policies.vn_transformer:Policy (train.py: policy_*.pt) or
+    # deploy.policies.models.aina:AinaPolicy (aina_fit.py: aina_*.pt, normalisation stored in the checkpoint).
+    # Held-out error (5 episodes, 3 s chunk): policy_best.pt 11.8 cm, aina_best.pt 12.4 cm, stay still 17.5 cm
+    module: deploy.policies.models.aina:AinaPolicy
+    keypoints: 8                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order); or a
+                                    # name as in imitate-il IL_HANDS: tips | all8 | palm (wrist + knuckles; needs grasp)
+    grasp: false                    # true = the model has a grasp head (imitate-il IL_GRASP=1): the fingers follow
+                                    # its flag (policy.grasp); the checkpoint's own record must agree
+    object_ids: [200, 300]                # [200, 300] for a model trained with object-ID codes (imitate-il IL_OBJ_ID=1)
+    t_in: 10                        # history ticks
+    t_out: 30                       # predicted ticks (3 s at policy.hz)
+    n_obj_points: 500               # object points the model sees
+    object_slots: ordered           # ordered = the tracker's points as they are (FoundationPose mesh slots, 200 cube +
+                                    # 300 tray, the fingertip policies' layout); random = n_obj_points picked at Start
+                                    # among the valid ones (CoTracker models)
+    stats: null                     # a stats.pt (mean/std) if trained normalised; null = the checkpoint's own
+                                    # mean/std if it has them (aina_*.pt), else raw metres
+    frame: robot                    # the model's frame: only the robot base frame (log.py --robot-frame data)
+    seed: 0
+    kwargs: {}                      # extra network arguments (vn_transformer: layers, heads; defaults 4, 4)
+    allow_random_weights: false     # true only to test the plumbing without a checkpoint (never on the real robot)
+  min_valid: [200, 300]             # Start refuses with fewer tracked points per object (FoundationPose: all of them)
+  # human hand vs the ORCA (HandScaler): file = the fitted one (retarget branch: palm 0.92, fingers 0.85/0.93/1.02/
+  # 0.96/0.96, human knuckles; Aria fits one fixed hand skeleton for every wearer, so it fits our demos too), or inline
+  # {s_palm, s_finger, knuckles_human}; all 1 / no file = ORCA-sized
+  hand_scale: {file: config/retarget/hand_scale.json}
+  retarget:
+    wrist_deg: -37.0                # the fixed ORCA wrist angle (the arm takes all palm pitch)
+    ik_posture_weight: 0.0          # plain HandIK posture cost (fingers: plain and 8-keypoint models)
+    tips_max_rot_deg: 5.0           # 5-fingertip models (RobotHand.solve_tips): palm rotation limit per tick
+    tips_iters: 2                   # palm fit / finger rounds
+    fingers: human                  # human = kinematics.retarget.HumanToOrca (human ranges, rest/smoothness pulls,
+                                    # thumb prior + curl); plain = HandIK on the tips alone
+    human_rom: true                 # human: solve within human-like joint ranges (retarget.HUMAN_ROM_DEG)
+    thumb_prior: config/retarget/thumb_prior.json   # human: thumb posture lookup by tip target (null = off)
+    thumb_curl: true                # human: curl the thumb when it opposes (ThumbCurl; or a dict of its fields)
+    weights: {thumb_prior: 1.0e-3}  # human: retarget.Weights overrides (the branch's deploy recipe "prior+curl")
+  chunk:                            # deploy/policies/chunking.py
+    mode: ensemble                  # player (ChunkPlayer: the fingertip policies' closed-loop tests, 5/5/3) | ensemble
+    execute: 5                      # player: a new plan every 5 ticks
+    anchor: 5                       # player: plan shifted onto the current fingertips, fading out over 5 steps
+    cross: 3                        # player: a new plan blended in over 3 ticks
+    window_s: 0.5                   # ensemble: chunks younger than this are blended (plan time: x time_scale real s)
+    k: 0.5                         # ensemble: weight exp(-k * age in plan steps)
+    lookahead_s: 0.8                # ensemble: target time ahead of now (real s; below one plan step, dt * time_scale,
+                                    # the target lies between the measured keypoints and the first step)
+    replan_every: 1               # ensemble: a new chunk every N plan steps (N x time_scale ticks); in between, the chunks
+                                    # already predicted (the history still records every tick)
+    ramp_s: 0.0                     # ensemble: a new chunk fades in over this (plan time; 0 = at once)
+    time_scale: 1.0                 # ensemble: plans played this many times slower (each step lasts dt * time_scale),
+                                    # interpolated from the measured keypoints; 1 = training speed
+  safety:
+    tip_floor_z: -0.005             # fingertip targets at least this high (base frame z, m): the table is at about
+                                    # -0.015 in the training data's calibration, so 1 cm above it
+  grasp:                            # grasp-flag policies (policy.model.grasp: true; PointTrackPolicy._grasp_update)
+    close_above: 0.6                # start closing when the flag's probability at this tick reaches this ...
+    open_below: 0.4                 # ... and opening when it falls to this (hysteresis)
+    lead_steps: 0                   # read the flag this many plan steps ahead (finger latency)
+    close_s: 3.0                    # open -> closed over this time (the sim's scripted grasp)
+    open_s: 1.0
+    open:                           # joint degrees, missing joints = hand.NEUTRAL_DEG (the sim's OPEN, 823f0e0)
+      {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 0, thumb_dip: 0, index_abd: 0, index_mcp: 0, index_pip: 0,
+       middle_abd: 0, middle_mcp: 0, middle_pip: 0, ring_abd: 0, ring_mcp: 0, ring_pip: 0,
+       pinky_abd: 0, pinky_mcp: 0, pinky_pip: 0}
+    closed:                         # the sim's "fist" (its CLOSED; scripted_pick.py also tried wrap / pinch)
+      {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 70, thumb_dip: 70, index_abd: 0, index_mcp: 90, index_pip: 90,
+       middle_abd: 0, middle_mcp: 90, middle_pip: 90, ring_abd: 0, ring_mcp: 90, ring_pip: 90,
+       pinky_abd: 0, pinky_mcp: 90, pinky_pip: 90}
+  carry:                            # pre-grasp detection (shown as "phase: ..." and metric policy.pregrasp)
+    trigger: pregrasp               # pregrasp = the detector below; grasp = the policy's grasp flag (hand closed)
+    attach: false                   # true: once pre-grasp is seen, the cube points move with the palm until released
+                                    # over the tray (the data pipeline's attachment); false: keep the tracker's cube
+    pregrasp_centre_m: 0.04         # fingertip centre within this of the cube centre ...
+    pregrasp_surface_m: 0.015       # ... and >= 3 fingertips within this of its surface ...
+    pregrasp_ticks: 2               # ... for this many ticks
+    release_open_ratio: 1.3         # attached: released when over the tray and the fingertips opened by this factor
+    cube_index: 0                   # vision.prompts order
+    tray_index: 1
+
+station:
+  gui_hz: 30                        # native GUI (deploy/station/app.py) refresh rate
+  host: 127.0.0.1                   # 0.0.0.0 to open the dashboard from another machine (no login!)
+  port: 8000
+  stream_hz: 30
+  camera_hz: 15
+  jpeg_quality: 70
+  history_s: 60
+  # expected rate per topic for the health lights; missing topics show as missing
+  expected_hz:
+    /right/hand/joint_states: 100
+    /right/arm/end_effector_pose: 30   # multipanda_ros2 publishes ~30 Hz (measured)
+    /paco/joint_states: 30             # arm joints, same controller (measured 30 Hz)
+    /oak/color/image_raw: 30
+    /oak/depth/image_raw: 30
+    /oak_1/color/image_raw: 30
+    /oak_1/depth/image_raw: 30
+    /policy/metrics: 10
+
+bag:                                # ros2 bag record of every station launch (launch/robot.launch.py; bag:=true|false overrides)
+  enabled: false                    # true: record from start to Ctrl-C. NEVER play a bag back on domain 7 (robot commands)
+  dir: ~/bags                       # one bag per launch: <dir>/run_<YYYY-MM-DD_HHMMSS>
+  storage: mcap
+  exclude_regex: "/oak.*/image_raw" # skip the raw colour/depth images (GBs per minute; a few MB/min without them);
+                                    # "" = record every topic, images included

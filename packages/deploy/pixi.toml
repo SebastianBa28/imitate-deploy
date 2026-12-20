@@ -1,0 +1,136 @@
+# Robot-side environment (ROS 2 Jazzy from RoboStack).
+#
+#   cd packages/deploy
+#   pixi run -e hw real      # ORCA hand + OAK camera(s) + policy node + dashboard (the Franka controller runs on the NUC)
+#   pixi run -e station real-vision   # + object tracker (torch, GPU) for the trained policy
+#   pixi run -e pose real-fp          # the same with the FoundationPose tracker (vision.backend)
+#   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
+
+[workspace]
+name = "imitate-deploy"
+channels = ["robostack-jazzy", "conda-forge"]
+platforms = ["linux-64"]
+
+[activation]
+scripts = ["config/station_env.sh"]   # sets ROBOT_NET_IP for config/fastdds.xml
+
+[activation.env]
+# large camera frames need a bigger shared-memory segment than Fast DDS's default (see the file)
+FASTRTPS_DEFAULT_PROFILES_FILE = "$PIXI_PROJECT_ROOT/config/fastdds.xml"
+FASTDDS_DEFAULT_PROFILES_FILE = "$PIXI_PROJECT_ROOT/config/fastdds.xml"
+
+[dependencies]
+python = "3.12.*"
+ros-jazzy-ros-base = "*"        # rclpy, launch, ros2 CLI, common_interfaces, rosbag2
+numpy = "*"
+pyyaml = "*"
+opencv = "*"
+fastapi-core = "<0.165.1"      # 0.165.2 imports conda-forge opentelemetry.logs, which is broken (Dec 2026); not `fastapi` (adds CLI + OpenTelemetry)
+uvicorn = ">=0.34.2,<0.35"   # orca_core 0.5.2 (hw) requires this range; default and hw share a solve group
+websockets = "*"
+pyside6 = "*"                   # native station GUI (deploy/station/app.py)
+pyqtgraph = "*"
+pyopengl = "*"
+# build ros_msgs/ (franka_msgs: the arm controller's robot mode for the GUI): `pixi run -e station build-msgs`
+colcon-common-extensions = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+ninja = "*"
+
+[pypi-dependencies]
+imitate-kinematics = { path = "../kinematics", editable = true }
+imitate-deploy = { path = ".", editable = true }
+
+# --- hardware drivers: only on the robot machine -------------------------------------------
+[feature.hw.dependencies]
+pyserial = "*"
+
+[feature.hw.pypi-dependencies]
+# rwr_system installed this with --no-deps because it declared a newer numpy than rwr pinned.
+# Here numpy is not pinned. If the solve still conflicts: remove it here, then
+# `pixi run -e hw python -m pip install --no-deps orca_core==0.5.2` plus dynamixel-sdk and pyserial.
+orca_core = "==0.5.2"
+depthai = "==2.32.0.0"   # Luxonis OAK-D Pro (deploy/nodes/oak_node.py); 2.x API, same pin as the in-scene recorder
+
+# --- vision + trained policy: torch on the GPU (tracker_node, PointTrackPolicy) ------------------
+# CUDA 12.8 wheels (the RTX 50 series needs sm_120).
+[feature.vision.system-requirements]
+cuda = "12.8"
+
+[feature.vision.dependencies]
+pillow = "*"
+
+[feature.vision.pypi-dependencies]
+torch = { version = ">=2.7", index = "https://download.pytorch.org/whl/cu128" }
+torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu128" }
+transformers = ">=4.56"   # Grounding DINO + SAM 2 (Sam2Model); weights in the HF cache
+
+[feature.vision.tasks]
+real-vision = { cmd = "ros2 launch launch/robot.launch.py tracker:=true", env = { ROS_DOMAIN_ID = "7" } }
+
+# --- FoundationPose: mesh-based 6D object tracking (deploy/nodes/fp_tracker_node.py) ---------------
+# The repo is cloned to <repo>/third_party/FoundationPose (gitignored, weights in its weights/); its CUDA extensions
+# (nvdiffrast, pytorch3d, mycpp) are built in this env for sm_120 by `pixi run -e pose build-fp` (CUDA 12.8 toolkit
+# from conda-forge, matching the torch cu128 wheels). kaolin is not installed: only the model-free path uses it.
+[feature.pose.system-requirements]
+libc = "2.35"                   # open3d 0.19 wheels are manylinux_2_35 (Ubuntu 24.04: glibc 2.39)
+
+[feature.pose.dependencies]
+cuda-nvcc = "12.8.*"
+cuda-cudart-dev = "12.8.*"
+cuda-nvrtc-dev = "12.8.*"
+cuda-profiler-api = "12.8.*"
+libcublas-dev = "12.*"
+libcusparse-dev = "12.*"
+libcusolver-dev = "11.*"
+libcurand-dev = "10.*"
+gxx = "13.*"
+cmake = "*"
+eigen = "*"
+libboost-devel = "*"
+pybind11 = "*"
+pip = "*"
+scipy = "*"                     # pose averaging, mesh symmetries
+
+[feature.pose.pypi-dependencies]
+trimesh = "*"
+open3d = "*"
+warp-lang = "*"
+kornia = ">=0.7"
+omegaconf = ">=2.3"
+ruamel-yaml = ">=0.18"
+transformations = "*"
+imageio = "*"
+h5py = "*"
+joblib = "*"
+scikit-learn = "*"
+scikit-image = "*"
+psutil = "*"
+tqdm = "*"
+pandas = "*"
+matplotlib = "*"
+gdown = "*"               # the weights and demo data are Google Drive folders
+
+[feature.pose.activation.env]
+CUDA_HOME = "$CONDA_PREFIX"
+TORCH_CUDA_ARCH_LIST = "12.0"
+FP_ROOT = "$PIXI_PROJECT_ROOT/../../third_party/FoundationPose"
+PYTORCH_ALLOC_CONF = "expandable_segments:True"   # less fragmentation on the 8 GB GPU
+
+[feature.pose.tasks]
+build-fp = { cmd = "bash tools/build_foundationpose.sh" }
+# the whole station from the pose env (a superset of `station`): FoundationPose tracker + policy + GUI, domain 7
+real-fp = { cmd = "ros2 launch launch/robot.launch.py tracker:=true", env = { ROS_DOMAIN_ID = "7" } }
+
+[environments]
+default = { solve-group = "main" }
+hw = { features = ["hw"], solve-group = "main" }
+station = { features = ["hw", "vision"], solve-group = "station" }   # own solve group: torch stays out of default/hw
+pose = { features = ["hw", "vision", "pose"], solve-group = "pose" }   # FoundationPose (CUDA toolkit, built extensions)
+
+[tasks]
+# message packages the robot side needs but RoboStack doesn't ship (ros_msgs/*), installed to ros_msgs/install and
+# sourced on activation by config/station_env.sh; rerun after changing a .msg
+build-msgs = { cmd = "colcon build --base-paths ros_msgs --build-base ros_msgs/build --install-base ros_msgs/install --cmake-args -DBUILD_TESTING=OFF -DPython3_EXECUTABLE=$CONDA_PREFIX/bin/python -G Ninja && rm -rf log", cwd = "." }
+# ROS domain 7 = the Franka controller's (multipanda_ros2 on the NUC)
+real = { cmd = "ros2 launch launch/robot.launch.py", env = { ROS_DOMAIN_ID = "7" } }

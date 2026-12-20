@@ -1,0 +1,526 @@
+{
+ "format": "indexed triangles per link frame: positions f32 xyz, normals i8 xyz_ /127, colours u8 rgba, indices u32; [byte offset, element count] into meshes.bin",
+ "source": "tools/convert_robot_meshes.py (rwr_system src/viz/models)",
+ "meshes": {
+  "right_link0": {
+   "vertices": 3426,
+   "triangles": 7169,
+   "positions": [
+    0,
+    10278
+   ],
+   "normals": [
+    41112,
+    13704
+   ],
+   "colours": [
+    54816,
+    13704
+   ],
+   "indices": [
+    68520,
+    21507
+   ]
+  },
+  "right_link1": {
+   "vertices": 3812,
+   "triangles": 7656,
+   "positions": [
+    154548,
+    11436
+   ],
+   "normals": [
+    200292,
+    15248
+   ],
+   "colours": [
+    215540,
+    15248
+   ],
+   "indices": [
+    230788,
+    22968
+   ]
+  },
+  "right_link2": {
+   "vertices": 3839,
+   "triangles": 7707,
+   "positions": [
+    322660,
+    11517
+   ],
+   "normals": [
+    368728,
+    15356
+   ],
+   "colours": [
+    384084,
+    15356
+   ],
+   "indices": [
+    399440,
+    23121
+   ]
+  },
+  "right_link3": {
+   "vertices": 4407,
+   "triangles": 9145,
+   "positions": [
+    491924,
+    13221
+   ],
+   "normals": [
+    544808,
+    17628
+   ],
+   "colours": [
+    562436,
+    17628
+   ],
+   "indices": [
+    580064,
+    27435
+   ]
+  },
+  "right_link4": {
+   "vertices": 4472,
+   "triangles": 9268,
+   "positions": [
+    689804,
+    13416
+   ],
+   "normals": [
+    743468,
+    17888
+   ],
+   "colours": [
+    761356,
+    17888
+   ],
+   "indices": [
+    779244,
+    27804
+   ]
+  },
+  "right_link5": {
+   "vertices": 4677,
+   "triangles": 9943,
+   "positions": [
+    890460,
+    14031
+   ],
+   "normals": [
+    946584,
+    18708
+   ],
+   "colours": [
+    965292,
+    18708
+   ],
+   "indices": [
+    984000,
+    29829
+   ]
+  },
+  "right_link6": {
+   "vertices": 3448,
+   "triangles": 7507,
+   "positions": [
+    1103316,
+    10344
+   ],
+   "normals": [
+    1144692,
+    13792
+   ],
+   "colours": [
+    1158484,
+    13792
+   ],
+   "indices": [
+    1172276,
+    22521
+   ]
+  },
+  "right_link7": {
+   "vertices": 1203,
+   "triangles": 2465,
+   "positions": [
+    1262360,
+    3609
+   ],
+   "normals": [
+    1276796,
+    4812
+   ],
+   "colours": [
+    1281608,
+    4812
+   ],
+   "indices": [
+    1286420,
+    7395
+   ]
+  },
+  "tower": {
+   "vertices": 2252,
+   "triangles": 4539,
+   "positions": [
+    1316000,
+    6756
+   ],
+   "normals": [
+    1343024,
+    9008
+   ],
+   "colours": [
+    1352032,
+    9008
+   ],
+   "indices": [
+    1361040,
+    13617
+   ]
+  },
+  "palm": {
+   "vertices": 5588,
+   "triangles": 14384,
+   "positions": [
+    1415508,
+    16764
+   ],
+   "normals": [
+    1482564,
+    22352
+   ],
+   "colours": [
+    1504916,
+    22352
+   ],
+   "indices": [
+    1527268,
+    43152
+   ]
+  },
+  "pinky_ap": {
+   "vertices": 1191,
+   "triangles": 2755,
+   "positions": [
+    1699876,
+    3573
+   ],
+   "normals": [
+    1714168,
+    4764
+   ],
+   "colours": [
+    1718932,
+    4764
+   ],
+   "indices": [
+    1723696,
+    8265
+   ]
+  },
+  "pinky_pp": {
+   "vertices": 2050,
+   "triangles": 4838,
+   "positions": [
+    1756756,
+    6150
+   ],
+   "normals": [
+    1781356,
+    8200
+   ],
+   "colours": [
+    1789556,
+    8200
+   ],
+   "indices": [
+    1797756,
+    14514
+   ]
+  },
+  "pinky_fingertip_assembly": {
+   "vertices": 1901,
+   "triangles": 4349,
+   "positions": [
+    1855812,
+    5703
+   ],
+   "normals": [
+    1878624,
+    7604
+   ],
+   "colours": [
+    1886228,
+    7604
+   ],
+   "indices": [
+    1893832,
+    13047
+   ]
+  },
+  "ring_ap": {
+   "vertices": 1303,
+   "triangles": 2979,
+   "positions": [
+    1946020,
+    3909
+   ],
+   "normals": [
+    1961656,
+    5212
+   ],
+   "colours": [
+    1966868,
+    5212
+   ],
+   "indices": [
+    1972080,
+    8937
+   ]
+  },
+  "ring_pp": {
+   "vertices": 2342,
+   "triangles": 5385,
+   "positions": [
+    2007828,
+    7026
+   ],
+   "normals": [
+    2035932,
+    9368
+   ],
+   "colours": [
+    2045300,
+    9368
+   ],
+   "indices": [
+    2054668,
+    16155
+   ]
+  },
+  "ring_fingertip_assembly": {
+   "vertices": 2266,
+   "triangles": 5114,
+   "positions": [
+    2119288,
+    6798
+   ],
+   "normals": [
+    2146480,
+    9064
+   ],
+   "colours": [
+    2155544,
+    9064
+   ],
+   "indices": [
+    2164608,
+    15342
+   ]
+  },
+  "middle_ap": {
+   "vertices": 1303,
+   "triangles": 2979,
+   "positions": [
+    2225976,
+    3909
+   ],
+   "normals": [
+    2241612,
+    5212
+   ],
+   "colours": [
+    2246824,
+    5212
+   ],
+   "indices": [
+    2252036,
+    8937
+   ]
+  },
+  "middle_pp": {
+   "vertices": 2345,
+   "triangles": 5379,
+   "positions": [
+    2287784,
+    7035
+   ],
+   "normals": [
+    2315924,
+    9380
+   ],
+   "colours": [
+    2325304,
+    9380
+   ],
+   "indices": [
+    2334684,
+    16137
+   ]
+  },
+  "middle_fingertip_assembly": {
+   "vertices": 2266,
+   "triangles": 5114,
+   "positions": [
+    2399232,
+    6798
+   ],
+   "normals": [
+    2426424,
+    9064
+   ],
+   "colours": [
+    2435488,
+    9064
+   ],
+   "indices": [
+    2444552,
+    15342
+   ]
+  },
+  "index_ap": {
+   "vertices": 1268,
+   "triangles": 2911,
+   "positions": [
+    2505920,
+    3804
+   ],
+   "normals": [
+    2521136,
+    5072
+   ],
+   "colours": [
+    2526208,
+    5072
+   ],
+   "indices": [
+    2531280,
+    8733
+   ]
+  },
+  "index_pp": {
+   "vertices": 2154,
+   "triangles": 4968,
+   "positions": [
+    2566212,
+    6462
+   ],
+   "normals": [
+    2592060,
+    8616
+   ],
+   "colours": [
+    2600676,
+    8616
+   ],
+   "indices": [
+    2609292,
+    14904
+   ]
+  },
+  "index_fingertip_assembly": {
+   "vertices": 2238,
+   "triangles": 5041,
+   "positions": [
+    2668908,
+    6714
+   ],
+   "normals": [
+    2695764,
+    8952
+   ],
+   "colours": [
+    2704716,
+    8952
+   ],
+   "indices": [
+    2713668,
+    15123
+   ]
+  },
+  "thumb_tp": {
+   "vertices": 1096,
+   "triangles": 2550,
+   "positions": [
+    2774160,
+    3288
+   ],
+   "normals": [
+    2787312,
+    4384
+   ],
+   "colours": [
+    2791696,
+    4384
+   ],
+   "indices": [
+    2796080,
+    7650
+   ]
+  },
+  "thumb_ap": {
+   "vertices": 1572,
+   "triangles": 3648,
+   "positions": [
+    2826680,
+    4716
+   ],
+   "normals": [
+    2845544,
+    6288
+   ],
+   "colours": [
+    2851832,
+    6288
+   ],
+   "indices": [
+    2858120,
+    10944
+   ]
+  },
+  "thumb_pp": {
+   "vertices": 2105,
+   "triangles": 4819,
+   "positions": [
+    2901896,
+    6315
+   ],
+   "normals": [
+    2927156,
+    8420
+   ],
+   "colours": [
+    2935576,
+    8420
+   ],
+   "indices": [
+    2943996,
+    14457
+   ]
+  },
+  "thumb_dp": {
+   "vertices": 1667,
+   "triangles": 3791,
+   "positions": [
+    3001824,
+    5001
+   ],
+   "normals": [
+    3021828,
+    6668
+   ],
+   "colours": [
+    3028496,
+    6668
+   ],
+   "indices": [
+    3035164,
+    11373
+   ]
+  }
+ }
+}

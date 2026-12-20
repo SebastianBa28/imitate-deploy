@@ -1,0 +1,14 @@
+# The cube into the metal bowl, from two demos combined: grasp + lift from the cube demo, place from the tin demo
+# (config/skill_aria_cube_bowl.yaml). Same fingers and squeeze as the cube.
+#   IMITATE_DEPLOY_CONFIG=config/station_scripted_cube_bowl.yaml pixi run --as-is -e pose real-fp   (or the GUI's Task)
+extends: station_scripted.yaml
+policy:
+  scripted:
+    skill_file: config/skill_aria_cube_bowl.yaml
+    runs_file: .cache/scripted_runs_cube_bowl.jsonl
+    steady_tray_mm: 40.0            # the bowl alone: its pose jitters 1-35 mm a frame (fit 0.1-0.4, 2026-12-13); median used
+vision:
+  prompts: ["rubiks cube", "metal bowl"]
+  n_points: [200, 300]
+  fp:
+    objects: [cube, bowl]

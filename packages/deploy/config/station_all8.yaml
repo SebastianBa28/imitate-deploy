@@ -1,0 +1,11 @@
+# All-8-keypoint policy without object-ID codes (imitate-il lab_hold_all8, epoch 1000): AINA, the 8 hand keypoints
+# (human-sized via policy.hand_scale) + the 500 ordered FoundationPose object slots; no grasp head.
+# Only what differs from station.yaml; run with
+#   IMITATE_DEPLOY_CONFIG=config/station_all8.yaml pixi run --as-is -e pose real-fp
+extends: station.yaml
+policy:
+  checkpoint: checkpoints/aina_ep1000_lab_hold_all8.pt
+  model:
+    keypoints: 8
+    grasp: false
+    object_ids: null

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Robot Station</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>imitate_aria station</strong>
+      <span id="policy-name" class="muted"></span>
+    </div>
+    <div class="topbar-status">
+      <span id="conn" class="pill" data-tone="muted"><span class="dot"></span><span class="label">Connecting…</span></span>
+      <span id="policy-pill" class="pill" data-tone="muted"><span class="dot"></span><span class="label">Policy: unknown</span></span>
+    </div>
+    <button id="estop" class="estop" title="Stops the policy and releases the hand's torque (key: Esc). Software only: keep the physical E-stops within reach.">
+      E-STOP <kbd>Esc</kbd>
+    </button>
+  </header>
+
+  <div id="live-banner" class="live-banner" hidden>RUNNING: the policy is moving the robot</div>
+
+  <main class="grid">
+    <!-- policy control -->
+    <section class="card" id="policy-card" aria-labelledby="policy-h">
+      <h2 id="policy-h">Policy</h2>
+      <dl class="facts">
+        <dt>Status</dt><dd id="p-status">–</dd>
+        <dt>Steps</dt><dd id="p-steps" class="num">–</dd>
+        <dt>Plugin</dt><dd id="p-plugin" class="mono">–</dd>
+        <dt>Checkpoint</dt><dd id="p-ckpt" class="mono">–</dd>
+        <dt>Arm home</dt><dd id="p-home">–</dd>
+      </dl>
+      <p id="p-message" class="message" hidden></p>
+
+      <div class="controls">
+        <button data-policy="preview" title="Run the policy on the live state and show what it would do; nothing is sent to the robot">Preview</button>
+        <button data-policy="start" class="danger-outline" title="Run the policy and send its actions to the hand and arm">Start</button>
+        <button data-policy="stop">Stop</button>
+        <button data-policy="home">Home</button>
+        <button data-policy="reset">Reset</button>
+      </div>
+      <p class="hint">Preview runs the policy without moving the robot (its actions show in green). Start moves the
+        robot: targets are clamped to the hand ROMs and clipped to the arm workspace, with no speed limit. Stop a preview before starting.</p>
+
+      <h3>Objects</h3>
+      <dl class="facts">
+        <dt>Tracker</dt><dd id="t-status">–</dd>
+      </dl>
+      <p id="t-message" class="message" hidden></p>
+      <div class="controls">
+        <button data-tracker="init" title="Segment the objects in every camera and start tracking them (they must all be in view, the hand clear)">Track objects</button>
+        <button data-tracker="stop">Stop tracking</button>
+      </div>
+
+      <h3>Hand</h3>
+      <div class="controls">
+        <button data-hand="torque_on">Torque on</button>
+        <button data-hand="torque_off">Torque off</button>
+        <button data-hand="estop" class="danger-outline" title="Releases torque and disconnects the hand; hand_node must be restarted afterwards">Hand E-stop</button>
+      </div>
+      <p id="cmd-result" class="cmd-result" aria-live="polite"></p>
+    </section>
+
+    <!-- health -->
+    <section class="card" id="health-card" aria-labelledby="health-h">
+      <h2 id="health-h">Topic health</h2>
+      <table class="health">
+        <thead><tr><th>Topic</th><th>Status</th><th class="r">Rate</th><th class="r">Age</th></tr></thead>
+        <tbody id="health-body"></tbody>
+      </table>
+    </section>
+
+    <!-- camera -->
+    <section class="card" id="camera-card" aria-labelledby="camera-h">
+      <div class="card-head">
+        <h2 id="camera-h">Cameras</h2>
+        <div class="segmented small" role="group" aria-label="Which camera" id="cam-which">
+          <button data-cam-which="oak" aria-pressed="false" class="cam-label-oak">oak</button>
+          <button data-cam-which="oak_1" aria-pressed="false" class="cam-label-oak_1">oak_1</button>
+          <button data-cam-which="both" aria-pressed="true">Both</button>
+        </div>
+        <div class="segmented small" role="group" aria-label="Camera stream">
+          <button data-cam="color" aria-pressed="true">Colour</button>
+          <button data-cam="depth" aria-pressed="false">Depth</button>
+          <button data-cam="both" aria-pressed="false">Both</button>
+        </div>
+      </div>
+      <!-- one colour + depth pair per camera (contract.CAMERAS); labels from station.yaml cameras.label -->
+      <div class="cams" data-view="color" data-which="both">
+        <figure data-src="oak" data-ch="color">
+          <img id="cam-oak-color" alt="oak colour">
+          <figcaption><span><span class="cam-label-oak">oak</span> colour</span><span id="cam-oak-color-rate" class="num muted">no frames</span></figcaption>
+        </figure>
+        <figure data-src="oak" data-ch="depth">
+          <img id="cam-oak-depth" alt="oak depth">
+          <figcaption>
+            <span><span class="cam-label-oak">oak</span> depth</span>
+            <span class="depth-scale"><span class="num depth-near"></span><span class="ramp"></span><span class="num depth-far"></span></span>
+            <span id="cam-oak-depth-rate" class="num muted">no frames</span>
+          </figcaption>
+        </figure>
+        <figure data-src="oak_1" data-ch="color">
+          <img id="cam-oak_1-color" alt="oak_1 colour">
+          <figcaption><span><span class="cam-label-oak_1">oak_1</span> colour</span><span id="cam-oak_1-color-rate" class="num muted">no frames</span></figcaption>
+        </figure>
+        <figure data-src="oak_1" data-ch="depth">
+          <img id="cam-oak_1-depth" alt="oak_1 depth">
+          <figcaption>
+            <span><span class="cam-label-oak_1">oak_1</span> depth</span>
+            <span class="depth-scale"><span class="num depth-near"></span><span class="ramp"></span><span class="num depth-far"></span></span>
+            <span id="cam-oak_1-depth-rate" class="num muted">no frames</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- robot skeletons (web/skeleton.js): FK in the browser from the URDF chains in /api/config -->
+    <section class="card" id="arm-card" aria-labelledby="arm-h">
+      <div class="card-head">
+        <h2 id="arm-h">Arm</h2>
+        <span class="legend">
+          <span><i style="--k: var(--s1)"></i>measured</span>
+          <span><i style="--k: var(--s2)"></i>commanded</span>
+          <span><i style="--k: var(--s3)"></i>policy target</span>
+        </span>
+      </div>
+      <div class="skel-stack">   <!-- mesh3d.js puts a WebGL canvas (robot meshes) under the 2D overlay canvas -->
+        <canvas id="arm-view" class="skel" aria-label="Arm and hand from the joint angles (robot meshes when available), with the commanded end-effector position"></canvas>
+      </div>
+      <dl class="readout">
+        <div><dt>Cmd − measured</dt><dd id="arm-err" class="num">–</dd></div>
+        <div><dt>Lag</dt><dd id="arm-lag" class="num" title="How long ago the arm's command was where the arm is now (searches the last 3 s of commands)">–</dd></div>
+        <div><dt>Last command</dt><dd id="arm-cmd-age" class="num">–</dd></div>
+      </dl>
+      <div class="chart small" id="arm-err-chart"></div>
+      <p class="hint" id="arm-hint">Drag to rotate, double-click to reset.</p>
+    </section>
+
+    <section class="card" id="hand-card" aria-labelledby="hand-h">
+      <div class="card-head">
+        <h2 id="hand-h">Hand</h2>
+        <span class="legend">
+          <span><i style="--k: var(--s1)"></i>achieved</span>
+          <span><i style="--k: var(--s2)"></i>commanded</span>
+          <span><i style="--k: var(--s3)"></i>policy target</span>
+        </span>
+      </div>
+      <canvas id="hand-view" class="skel" aria-label="Hand skeleton: achieved and commanded joint angles"></canvas>
+      <dl class="readout">
+        <div><dt>Fingertip error</dt><dd id="hand-err" class="num">–</dd></div>
+        <div><dt>Largest joint error</dt><dd id="hand-jerr" class="num">–</dd></div>
+        <div><dt>Last command</dt><dd id="hand-cmd-age" class="num">–</dd></div>
+      </dl>
+      <div class="chart small" id="hand-err-chart"></div>
+      <p class="hint">Palm frame, fingers up. Drag to rotate, double-click to reset.</p>
+    </section>
+
+    <!-- policy metrics -->
+    <section class="card full" id="plots-card" aria-labelledby="plots-h">
+      <div class="card-head">
+        <h2 id="plots-h">Policy metrics</h2>
+        <div class="segmented small" role="group" aria-label="Time window">
+          <button data-window="10" aria-pressed="false">10 s</button>
+          <button data-window="30" aria-pressed="true">30 s</button>
+          <button data-window="60" aria-pressed="false">60 s</button>
+        </div>
+        <button id="pause" class="small" aria-pressed="false">Pause</button>
+      </div>
+      <p id="metrics-empty" class="hint">No metrics yet: they arrive while the policy node is running.</p>
+      <div class="multiples metrics" id="metrics"></div>
+    </section>
+
+    <!-- events -->
+    <section class="card full" id="events-card" aria-labelledby="events-h">
+      <div class="card-head">
+        <h2 id="events-h">Events</h2>
+        <button id="events-clear" class="small">Clear</button>
+      </div>
+      <ol id="events" class="events"></ol>
+    </section>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

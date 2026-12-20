@@ -14,6 +14,8 @@ weights/
 # anchored: a bare "data/" would also ignore the packages/data/ code folder
 packages/data/data/
 *.vrs
+# recordings (Aria, OAK frames): never tracked. The station's camera calibration is in packages/deploy/config/
+raw_data/
 output/
 *.npz
 debug/
@@ -31,10 +33,10 @@ videos/
 *.log
 
 # tracking artefacts
-checkpoints/
-*.pkl
-*.npy
-*.rrd
+#checkpoints/
+#*.pkl
+#*.npy
+#*.rrd
 
 # Python environment (uv) and third-party code fetched by scripts/setup.sh
 .venv/
@@ -43,4 +45,21 @@ third_party/
 # local LeRobot datasets built by packages/data/log.py
 datasets/
 
-CLAUDE.md 
+
+# ORCA calibration, written by orca_core next to packages/deploy/config/orca/config.yaml (orca_core requires that
+# file name); specific to one physical hand, back it up outside git
+packages/deploy/config/orca/calibration*.yaml
+
+# robot env (packages/deploy): pixi environment (pixi.lock is committed) and editable-install metadata
+.pixi/
+*.egg-info/
+
+# robot meshes for the dashboard (3 MB; converted with tools/convert_robot_meshes.py on the tele-op branch)
+!packages/deploy/assets/robot/meshes.bin
+
+# colcon output for packages/deploy/ros_msgs (pixi run build-msgs)
+packages/deploy/ros_msgs/build/
+packages/deploy/ros_msgs/install/
+packages/deploy/log/
+!packages/deploy/assets/robot/bracket.stl
+packages/deploy/.cache/

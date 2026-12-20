@@ -1,0 +1,12 @@
+# All-8-keypoint policy with object-ID codes (imitate-il lab_hold_all8_objid, 2026-12-11): AINA, the 8 hand keypoints
+# (5 fingertips, wrist, index/pinky knuckles; human-sized via policy.hand_scale) + the 500 ordered FoundationPose object
+# slots tagged cube (first 200) / tray (next 300); no grasp head. The arm follows the predicted palm triangle, the
+# fingers the predicted fingertips (RobotHand.solve, plain HandIK). Only what differs from station.yaml; run with
+#   IMITATE_DEPLOY_CONFIG=config/station_all8_objid.yaml pixi run --as-is -e pose real-fp
+extends: station.yaml
+policy:
+  checkpoint: checkpoints/lab_hold_all8_objid.pt
+  model:
+    keypoints: 8
+    grasp: false
+    object_ids: [200, 300]          # = vision.n_points order: cube, tray

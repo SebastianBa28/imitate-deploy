@@ -1,0 +1,14 @@
+# Palm + grasp policy (imitate-il lab_filter_palm_grasp, 2026-12-11; was lab_hold_palm_grasp): AINA, 3 palm keypoints
+# (wrist, index and pinky knuckles) + a grasp head, no object-ID codes (FoundationPose object points, 200 cube + 300 tray, grasp flag
+# from the hand: closing onset .. opening start). The arm follows the predicted palm (RobotHand.solve_palm), the
+# fingers the grasp flag (policy.grasp). Only what differs from station.yaml; run with
+#   IMITATE_DEPLOY_CONFIG=config/station_palm_grasp.yaml pixi run --as-is -e pose real-fp
+# lab_hold_palm_grasp held out (10 of 96 episodes): palm error 4.4 cm, grasp F1 0.90; not measured here for lab_filter.
+extends: station.yaml
+policy:
+  checkpoint: checkpoints/lab_filter_palm_grasp.pt   # lab_filter_palm_grasp run (also: aina_ep900_lab_filter_palm_grasp.pt)
+  model:
+    keypoints: palm
+    grasp: true
+  carry:
+    trigger: grasp                  # the policy's own grasp (hand closed) marks the carry phase

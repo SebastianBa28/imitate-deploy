@@ -1,0 +1,18 @@
+[project]
+name = "imitate-kinematics"
+version = "0.1.0"
+description = "Robot spec and kinematics for imitate_aria: joint order and limits, topic contract, ORCA FK/IK, keypoints, frame transforms (numpy only)"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# flat layout: this folder is the `kinematics` package itself (no kinematics/ subfolder)
+packages = ["kinematics"]
+package-dir = {"kinematics" = "."}
+
+[tool.setuptools.package-data]
+kinematics = ["*.urdf"]

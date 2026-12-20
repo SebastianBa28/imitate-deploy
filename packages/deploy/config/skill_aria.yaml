@@ -1,0 +1,52 @@
+# Pick-and-place skill from one Aria demonstration, written by tools/extract_skill.py: don't edit by hand.
+# Read by deploy/policies/scripted_pick.py; meaning of each number: the docstring of extract_skill.py.
+source: {dataset: dataset, episode: 79, recording: lower_table_dec10_84, keyframes: automatic}
+grasp:
+  pitch_deg: 15.4
+  roll_deg: 10.9
+  yaw_to_face_deg: 4.5
+  approach_dir: [-0.287, -0.018, 0.958]
+lift: {height_m: 0.196}
+place:
+  cube_in_tray_m: [0.0105, 0.0034, 0.0279]
+keyframes:
+  approach:
+    frame: 13
+    time_s: 1.3
+    relative_to: cube
+    wrist_pose:
+    - [0.9857, -0.1361, -0.0994, 0.0108]
+    - [0.0424, -0.3704, 0.9279, -0.1134]
+    - [-0.1631, -0.9188, -0.3593, 0.2001]
+  grasp:
+    frame: 19
+    time_s: 1.9
+    relative_to: cube
+    wrist_pose:
+    - [0.982, -0.1723, -0.0774, 0.0059]
+    - [0.0226, -0.2996, 0.9538, -0.093]
+    - [-0.1876, -0.9384, -0.2903, 0.1156]
+  lift:
+    frame: 26
+    time_s: 2.6
+    relative_to: cube
+    wrist_pose:
+    - [0.9701, -0.1688, -0.1745, 0.0066]
+    - [0.1582, -0.1057, 0.9817, -0.0901]
+    - [-0.1842, -0.98, -0.0758, 0.2112]
+  place:
+    frame: 39
+    time_s: 3.9
+    relative_to: tray
+    wrist_pose:
+    - [-0.164, 0.2235, -0.9608, 0.1027]
+    - [0.9706, -0.1377, -0.1976, 0.0188]
+    - [-0.1764, -0.9649, -0.1943, 0.1075]
+  release:
+    frame: 46
+    time_s: 4.6
+    relative_to: tray
+    wrist_pose:
+    - [-0.1199, 0.149, -0.9815, 0.0881]
+    - [0.9631, -0.2225, -0.1514, 0.0512]
+    - [-0.2409, -0.9635, -0.1168, 0.184]
