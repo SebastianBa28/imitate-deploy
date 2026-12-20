@@ -204,11 +204,6 @@ policy:
 
 station:
   gui_hz: 30                        # native GUI (deploy/station/app.py) refresh rate
-  host: 127.0.0.1                   # 0.0.0.0 to open the dashboard from another machine (no login!)
-  port: 8000
-  stream_hz: 30
-  camera_hz: 15
-  jpeg_quality: 70
   history_s: 60
   # expected rate per topic for the health lights; missing topics show as missing
   expected_hz:

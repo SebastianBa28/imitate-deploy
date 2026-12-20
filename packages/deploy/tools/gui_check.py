@@ -14,10 +14,8 @@ logs go to <out>/*.log. Exit code 1 if any check failed. Refuses ROS domains uns
     cd packages/deploy
     ROS_DOMAIN_ID=46 pixi run --as-is -e station python tools/gui_check.py --policy --out /tmp/gui_check
     ROS_DOMAIN_ID=46 pixi run --as-is -e station python tools/gui_check.py --after 15 --out /tmp/gui_check
-    ... gui_check.py --policy --out /tmp/gui_check --size 1585x1850 --compare old_dashboard.png
 
---size WxH sets the GUI window size (default 1585x1850, the old web dashboard screenshot's size); --compare OLD.png
-also writes <out>/compare.png, the old screenshot and gui.png side by side (tools/compare_shots.py).
+--size WxH sets the GUI window size (default 1585x1850).
 """
 import argparse
 import json
@@ -173,7 +171,6 @@ def main():
     ap.add_argument("--after", type=float, default=12.0, help="GUI screenshot after this many seconds")
     ap.add_argument("--policy-timeout", type=float, default=90.0, help="s to wait for policy_node to report idle")
     ap.add_argument("--size", default="1585x1850", help="GUI window size WxH (passed to the app's --size)")
-    ap.add_argument("--compare", metavar="OLD.png", help="also write <out>/compare.png: OLD.png | gui.png")
     ap.add_argument("--fake-args", default="--hand-motion --arm-motion", help="extra fake_station arguments")
     args = ap.parse_args()
     try:
@@ -181,8 +178,6 @@ def main():
         assert w_ > 0 and h_ > 0
     except (ValueError, AssertionError):
         ap.error(f"--size must be WxH, e.g. 1585x1850, not {args.size!r}")
-    if args.compare and not Path(args.compare).is_file():
-        ap.error(f"--compare: no such file {args.compare}")
     dom = domain_guard()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -237,7 +232,7 @@ def main():
                     node.watch_robot_commands()
 
         gui_png = out / "gui.png"
-        for f in [*out.glob("gui*.png"), out / "compare.png"]:
+        for f in out.glob("gui*.png"):
             f.unlink(missing_ok=True)
         t_gui = time.monotonic()
         gui = Proc("gui", [py, "-m", "deploy.station.app", "--screenshot", str(gui_png), "--after", str(args.after),
@@ -255,13 +250,6 @@ def main():
         log = gui.text()
         tbs = log.count("Traceback")
         check("GUI log without tracebacks", tbs == 0, f"{tbs} traceback(s), see {gui.log_path}" if tbs else "")
-        if args.compare and gui_png.exists():
-            from compare_shots import compose
-            try:
-                cmp_png = compose(args.compare, gui_png, out / "compare.png", labels=("old (web)", f"new ({args.size})"))
-                check("compare.png written", True, str(cmp_png))
-            except Exception as e:  # noqa: BLE001  (report, don't abort the run)
-                check("compare.png written", False, repr(e))
 
         # rates over the GUI's run (skip its first 2 s: subscriptions settle)
         t0 = min(t_gui + 2, t_end - 1)
@@ -298,7 +286,7 @@ def main():
     w = max(len(n) for n, _, _ in checks)
     for name, ok, detail in checks:
         print(f"{'PASS' if ok else 'FAIL'}  {name:<{w}}  {detail}")
-    pngs = sorted([*out.glob("gui*.png"), *out.glob("compare.png")])
+    pngs = sorted(out.glob("gui*.png"))
     print("\nscreenshots:\n" + "\n".join(f"  {p}" for p in pngs) if pngs else "\nno screenshots")
     print(f"logs: {', '.join(str(p.log_path) for p in procs)}")
     sys.exit(0 if all(ok for _, ok, _ in checks) else 1)

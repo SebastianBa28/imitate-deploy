@@ -4,6 +4,7 @@
     python tools/extract_skill.py DATASET                    # rank the demos, use the most typical clean one
     python tools/extract_skill.py DATASET --episode 12       # this one
     python tools/extract_skill.py DATASET --episode 12 --frames 14,20,27,39,44   # keyframes picked by hand
+    python tools/extract_skill.py ../../datasets/rubiks-foundationpose --episode 79 --hub RWR-Imitate/rubiks-foundationpose@5780da4   # cube skill
 
 DATASET = the LeRobot dataset folder (right-hand keypoints from the glasses + FoundationPose object points). Needs
 numpy, pyarrow, pyyaml. Only Aria recordings are used; --exclude drops the fixed-camera ones (name prefix).
@@ -321,7 +322,8 @@ def pour_main(a, d, names):
         trace[k] = {"frame": t, "time_s": round(t / 10, 1), "palm_turned_deg": None if np.isnan(ang[t]) else round(float(ang[t]), 1),
                     "can_m": None if not demo.can_ok[t] else [round(float(v), 4) for v in demo.cB[t]],
                     "palm_pose": None if not demo.ok[t] else [[round(float(v), 4) for v in row] for row in demo.palm[t, :3]]}
-    doc = {"source": {"dataset": Path(a.dataset).resolve().name, "episode": a.episode, "recording": names[a.episode],
+    doc = {"source": {"dataset": Path(a.dataset).resolve().name, **({"hub": a.hub} if a.hub else {}),
+                      "episode": a.episode, "recording": names[a.episode],
                       "slots": a.slots, "keyframes": "by hand" if a.frames else "automatic"},
            **skill, "keyframes": trace}
     text = ("# Pouring skill from one Aria demonstration, written by tools/extract_skill.py --pour: don't edit by hand.\n"
@@ -362,6 +364,8 @@ def main():
                                                        "'<can>,<bowl>'; writes config/skill_pour.yaml")
     ap.add_argument("--pour-frac", type=float, default=0.2,
                     help="--pour: the palm turned more than this share of its peak turn = pouring")
+    ap.add_argument("--hub", help="the Hugging Face dataset DATASET was downloaded from, REPO_ID@REVISION: recorded "
+                    "in the skill's source, so the skill can be traced back to the exact data")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     if a.frames and a.episode is None:
@@ -420,7 +424,8 @@ def main():
         o = FRAMES_OF[k]
         trace[k] = {"frame": t, "time_s": t / 10, "relative_to": o,
                     "wrist_pose": [[round(float(v), 4) for v in row] for row in demo.wrist_in(o, t, ref[o])[:3]]}
-    doc = {"source": {"dataset": Path(a.dataset).resolve().name, "episode": e, "recording": names[e], "objects": objs,
+    doc = {"source": {"dataset": Path(a.dataset).resolve().name, **({"hub": a.hub} if a.hub else {}),
+                      "episode": e, "recording": names[e], "objects": objs,
                       "keyframes": "by hand" if a.frames else "automatic"}, **skill, "keyframes": trace}
     text = ("# Pick-and-place skill from one Aria demonstration, written by tools/extract_skill.py: don't edit by hand.\n"
             f"# Read by deploy/policies/scripted_pick.py; meaning of each number: the docstring of extract_skill.py.\n"

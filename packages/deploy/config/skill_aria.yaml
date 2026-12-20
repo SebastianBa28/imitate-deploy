@@ -1,6 +1,12 @@
 # Pick-and-place skill from one Aria demonstration, written by tools/extract_skill.py: don't edit by hand.
 # Read by deploy/policies/scripted_pick.py; meaning of each number: the docstring of extract_skill.py.
-source: {dataset: dataset, episode: 79, recording: lower_table_dec10_84, keyframes: automatic}
+source:
+  dataset: dataset
+  hub: RWR-Imitate/rubiks-foundationpose@5780da4
+  episode: 79
+  recording: lower_table_dec10_84
+  objects: [cube, tray]
+  keyframes: automatic
 grasp:
   pitch_deg: 15.4
   roll_deg: 10.9

@@ -1,4 +1,4 @@
-"""Look of the station GUI: the old web dashboard's palette (packages/dashboard/web/style.css :root) and small
+"""Look of the station GUI: the old web dashboard's palette (its style.css) and small
 widget helpers so every card looks the same. Cards use these instead of their own colours.
 
 Helpers (signatures are a contract between the cards; restyle freely, don't change them):

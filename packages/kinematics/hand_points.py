@@ -15,7 +15,7 @@ Frames: the controller commands the flange (arm_kinematics.FLANGE, frame contrac
 ORCA hangs off it through the adapter plate (station.yaml arm.T_flange_mount) and its forearm:
     T_base_palm = T_base_flange @ flange_to_palm(T_flange_mount, wrist)
 Ported from the tele-op branch (arm_retarget.py, retarget.py), where the 45 deg plate yaw was confirmed by eye
-at the robot. That the URDF's joint signs/zeros match orca_core's is still unverified (CLAUDE.md).
+at the robot. That the URDF's joint signs/zeros match orca_core's is still unverified.
 """
 import numpy as np
 

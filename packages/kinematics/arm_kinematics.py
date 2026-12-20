@@ -5,7 +5,7 @@ frame (contract.ARM_FRAME). The flange (right_link8) is what the controller publ
 (with Franka Desk's end-effector transform cleared). panda_right.urdf is a kinematics-only copy of the
 controller's /paco/robot_description.
 
-The dashboard draws the arm from `Panda().chain` (FK in the browser, packages/dashboard/web/skeleton.js).
+The station GUI draws the arm from `Panda().chain` (deploy/station/robot_model.py).
 """
 from pathlib import Path
 

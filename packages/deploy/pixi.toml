@@ -1,10 +1,9 @@
 # Robot-side environment (ROS 2 Jazzy from RoboStack).
 #
 #   cd packages/deploy
-#   pixi run -e hw real      # ORCA hand + OAK camera(s) + policy node + dashboard (the Franka controller runs on the NUC)
-#   pixi run -e station real-vision   # + object tracker (torch, GPU) for the trained policy
-#   pixi run -e pose real-fp          # the same with the FoundationPose tracker (vision.backend)
-#   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
+#   pixi run -e hw real      # ORCA hand + OAK camera(s) + policy node + station GUI (the Franka controller runs on the NUC)
+#   pixi run -e station real-vision   # + CoTracker object tracker (torch, GPU)
+#   pixi run -e pose real-fp          # the same with the FoundationPose tracker (vision.backend): the pick and place
 
 [workspace]
 name = "imitate-deploy"

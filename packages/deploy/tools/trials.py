@@ -9,7 +9,7 @@
     python tools/trials.py table                    # results/trials.csv as Markdown, with the counts per method
 
 Label every run right after it, failed ones too. A run counts as a success only if it was judged one, needed no
-intervention and took at most 90 s (the log's time, from Start to the end of the 3 s wait).
+intervention and took at most 90 s (the log's time, from Start to the end of its check, verify_s).
 Needs only Python + pyyaml.
 """
 import argparse
